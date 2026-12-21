@@ -1,0 +1,10 @@
+{
+  "id": "python-react",
+  "source_repo": "app",
+  "source_subdir": "python-react-template",
+  "include": ["backend", "frontend", "docs/development.md"],
+  "standards": ["python", "database", "frontend", "ui", "templates/frontend"],
+  "port_key": "SERVER__PORT",
+  "original_port": 8000,
+  "original_frontend_port": 8002
+}

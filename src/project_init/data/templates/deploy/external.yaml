@@ -1,0 +1,5 @@
+  {role}:
+    # 模板没有 Dockerfile，部署前请提供 {image}。
+    image: "${{{image}}}"
+    ports:
+      - "127.0.0.1:{port}:{internal}"

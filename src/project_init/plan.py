@@ -1,0 +1,131 @@
+"""Resolve CLI inputs once, and reuse the same invariants for doctor and add."""
+from pathlib import Path
+import re
+
+from .common import contract
+from .source import public_url, required
+
+BASES = ("java-react", "python-react", "java-service", "python-service", "none")
+CAPABILITIES = ("agent", "algorithm", "mcp")
+DEFAULT_PORTS = {"frontend": 8001, "agent": 15002, "algorithm": 18080, "mcp": 18082}
+MANIFEST = "project-manifest.json"
+ID = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+
+
+def derive_id(name: str, target: Path) -> str | None:
+    for value in (name, target.name):
+        if value.isascii():
+            slug = re.sub("[^a-z0-9]+", "-", value.lower()).strip("-")
+            if slug:
+                return slug
+    return None
+
+
+def project_plan(target: Path, name: str, base: str, capabilities=(), project_id=None,
+                 version="0.1.0", layout="monorepo", public_path=None, ports=None,
+                 source_mode="local") -> dict:
+    if not isinstance(name, str) or not name.strip() or not name.isprintable():
+        raise ValueError("请提供有效的 --name")
+    if project_id is None:
+        project_id = derive_id(name, target)
+    if not isinstance(project_id, str) or not re.fullmatch(ID, project_id):
+        raise ValueError("请用 --project-id 指定小写 ASCII kebab-case 项目标识")
+    if not isinstance(version, str) or not re.fullmatch(VERSION, version):
+        raise ValueError("--version 应为 X.Y.Z")
+    if base not in BASES or layout not in ("flat", "monorepo") or source_mode not in ("local", "git"):
+        raise ValueError("底座、布局或模板源模式无效")
+    if not isinstance(capabilities, (tuple, list)) or any(c not in CAPABILITIES for c in capabilities):
+        raise ValueError("能力必须为 agent、algorithm、mcp 的列表")
+    if len(set(capabilities)) != len(capabilities):
+        raise ValueError("不能重复选择同一能力")
+    web = base.endswith("-react")
+    if not web and public_path is not None:
+        raise ValueError("无前端不能传入 --public-path")
+    path = "/" if public_path is None else public_path
+    if not isinstance(path, str) or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", path):
+        raise ValueError("--public-path 应为 / 或 /tools/ 等合法绝对路径")
+    path = path.rstrip("/") + "/"
+    roles = {"frontend": base} if web else {}
+    if base != "none":
+        roles["backend"] = base
+    for cap in CAPABILITIES:
+        if cap in capabilities:
+            roles[cap] = "python-service" if cap == "algorithm" else cap
+    if not roles:
+        raise ValueError("--base none 至少需要一项能力")
+    if layout == "flat" and (len(roles) != 1 or "algorithm" in roles):
+        raise ValueError("flat 仅允许单一 java-service、python-service、agent 或 mcp")
+    if ports is None:
+        ports = {}
+    if not isinstance(ports, dict) or ports.keys() - roles.keys():
+        raise ValueError("端口必须对应已选择的组件")
+    defaults = dict(DEFAULT_PORTS, backend=8080 if base.startswith("java") else 8000)
+    components, used, standards = {}, {}, set()
+    for role, template in roles.items():
+        port = ports.get(role, defaults[role])
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError(f"{role} 端口超出整数范围 1–65535")
+        if port in used:
+            raise ValueError(f"{role} 和 {used[port]} 端口冲突 {port}")
+        used[port] = role
+        standards.update(contract(template)["standards"])
+        components[role] = {"template": template, "dir": "." if layout == "flat" else role,
+                            "ports": {"http": port}, "source_commit": None}
+    wired = web and "agent" in roles
+    if wired:
+        components["agent"]["frontend_dir"] = "frontend/src/modules/agent"
+    return {
+        "schema_version": 1,
+        "project": {"id": project_id, "name": name.strip(), "version": version,
+                    "layout": layout, "public_path": path},
+        "sources": {"mode": source_mode, "repos": {}},
+        "components": components, "standards": sorted(standards), "wiring": {"agent": wired},
+    }
+
+
+def replan(old: dict, extra=None, port=None) -> dict:
+    p, parts = old["project"], old["components"]
+    base = parts["backend"]["template"] if "backend" in parts else "none"
+    caps = [k for k in CAPABILITIES if k in parts]
+    ports = {k: comp["ports"]["http"] for k, comp in parts.items()}
+    if extra:
+        if p["layout"] == "flat":
+            raise ValueError("flat 项目不可追加能力")
+        if extra in caps:
+            raise ValueError(f"{extra} 已安装")
+        caps.append(extra)
+        if port is not None:
+            ports[extra] = port
+    return project_plan(Path("."), p["name"], base, caps, p["id"], p["version"], p["layout"],
+                        p["public_path"] if "frontend" in parts else None, ports,
+                        old["sources"]["mode"])
+
+
+def validate_manifest(m: dict) -> None:
+    if type(m.get("schema_version")) is not int or m["schema_version"] != 1:
+        raise ValueError("不支持的 schema_version")
+    expected = replan(m)
+    for field in ("project", "standards", "wiring"):
+        if m[field] != expected[field]:
+            raise ValueError(f"项目清单 {field} 与组件不一致")
+    repos = m["sources"]["repos"]
+    if not isinstance(repos, dict) or m["components"].keys() != expected["components"].keys():
+        raise ValueError("项目来源或组件结构无效")
+    if set(repos) != set(required(expected, expected["components"])):
+        raise ValueError("项目来源与组件不一致")
+    for repo in repos.values():
+        if repo["mode"] not in ("local", "git") or not isinstance(repo["ref"], str) or not repo["ref"]:
+            raise ValueError("来源模式或 ref 无效")
+        if repo["url"] != "" and not public_url(repo["url"]):
+            raise ValueError("业务清单禁止包含本地源路径")
+        if repo["commit"] is not None and not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", repo["commit"]):
+            raise ValueError("来源提交格式错误")
+    for role, spec in expected["components"].items():
+        actual = m["components"][role]
+        for key in ("template", "dir", "ports", "frontend_dir"):
+            if actual.get(key) != spec.get(key):
+                raise ValueError(f"组件 {role}.{key} 与布局不一致")
+        repo = repos[contract(spec["template"])["source_repo"]]
+        if actual["source_commit"] != repo["commit"]:
+            raise ValueError(f"组件 {role} 来源不一致")

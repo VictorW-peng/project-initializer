@@ -1,0 +1,276 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from project_init import assembly
+from project_init.cli import main
+from project_init.common import read_json, read_text, write_json
+from project_init.plan import MANIFEST
+from project_init.source import configuration, git
+
+
+class CommandCase(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.root = self.work / "业务 demo"
+
+    def cli(self, *args, ok=True):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = main(list(map(str, args)))
+        self.assertEqual(code, 0 if ok else 1, output.getvalue())
+        return output.getvalue()
+
+
+class CommandTests(CommandCase):
+    def test_windows_rename_retries_once_without_overwriting(self):
+        denied = PermissionError()
+        denied.winerror = 5
+        staged = self.work / "staged"
+        with patch("project_init.assembly.time.sleep"), patch.object(Path, "rename", side_effect=[denied, None]) as move:
+            assembly._move_new_project(staged, self.root)
+            self.assertEqual(move.call_count, 2)
+        with patch("project_init.assembly.time.sleep", side_effect=lambda _: self.root.mkdir()), \
+                patch.object(Path, "rename", side_effect=denied) as move:
+            with self.assertRaises(PermissionError):
+                assembly._move_new_project(staged, self.root)
+            move.assert_called_once()
+
+    def test_reject_before_write(self):
+        for args in (["--base", "none"], ["--base", "java-react", "--layout", "flat"],
+                     ["--base", "python-service", "--public-path", "/"],
+                     ["--base", "java-react", "--port", "backend=8001"],
+                     ["--base", "java-service", "--port", "backend=0"],
+                     ["--base", "java-react", "--public-path", "/a/../b"],
+                     ["--base", "java-service", "--project-id", "../escape"]):
+            with self.subTest(args=args):
+                self.cli("new", self.root, "--name", "demo", *args, ok=False)
+                self.assertFalse(self.root.exists())
+
+    def test_invalid_manifest(self):
+        self.root.mkdir()
+        for data in ({}, {"schema_version": 1, "components": []}):
+            write_json(self.root / MANIFEST, data)
+            self.cli("doctor", self.root, ok=False)
+            self.cli("add", "agent", "--target", self.root, ok=False)
+        self.cli("new", self.root, "--base", "java-service", "--name", "demo", ok=False)
+
+    def test_dry_run_config(self):
+        config = self.work / "settings.json"
+        write_json(config, dict(name="中文名", base="python-react", target_dir=str(self.work / "my-test"),
+                                source_mode="git", capabilities=["agent"], ports={"agent": 15010}))
+        output = self.cli("new", "--config", config, "--port", "agent=12345", "--dry-run")
+        plan = json.loads(output)
+        self.assertEqual(plan["project"]["id"], "my-test")
+        self.assertEqual(plan["components"]["agent"]["ports"]["http"], 12345)
+        self.assertEqual(list(self.work.iterdir()), [config])
+
+    def test_interactive_cancel(self):
+        with patch("builtins.input", side_effect=[str(self.root), "example", "none", "agent", "", "n"]):
+            self.cli("new", "--interactive", "--source-mode", "git")
+        self.assertFalse(self.root.exists())
+
+    def test_capabilities_whitespace_and_null_sources(self):
+        config = self.work / "config.json"
+        write_json(config, dict(name="sample", base="none", sources=None, source_mode="git"))
+        out = self.cli("new", self.root, "--config", config, "--capabilities", " agent, mcp, ", "--dry-run")
+        self.assertEqual(set(json.loads(out)["components"]), {"agent", "mcp"})
+        with patch("builtins.input", side_effect=["agent, mcp", ""]):
+            out = self.cli("new", self.root, "--config", config, "--interactive", "--dry-run")
+        self.assertEqual(set(json.loads(out)["components"]), {"agent", "mcp"})
+
+
+@unittest.skipUnless(all(c["local_path"].is_dir() for c in configuration(None).values()), "需要三个本地模板源")
+class IntegrationTests(CommandCase):
+    def create(self, base, *caps, flat=False, path=None, commit=False, overrides=()):
+        args = ["new", self.root, "--base", base, "--name", "示例", "--project-id", "demo"]
+        if not commit:
+            args.append("--no-commit")
+        if caps:
+            args.extend(["--capabilities", *caps])
+        if flat:
+            args.extend(["--layout", "flat"])
+        if path:
+            args.extend(["--public-path", path])
+        output = self.cli(*args, *overrides)
+        self.cli("doctor", self.root)
+        self.assertIn("$setup-matt-pocock-skills", output)
+        for path in (".scratch", "docs/agents", "GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "CONTEXT.md",
+                     "mcp/docs/agents", "mcp/docs/adr", "mcp/docs/initialization.md"):
+            self.assertFalse((self.root / path).exists(), path)
+        for doc in self.root.rglob("AGENTS.md"):
+            self.assertNotRegex(read_text(doc), r"## Agent skills|docs/agents/|\.scratch/<", str(doc))
+        self.assertNotIn("agents/issue-tracker.md", read_text(self.root / "docs/README.md"))
+        self.assertNotIn("\\", read_text(self.root / MANIFEST))
+        return output
+
+    def test_services(self):
+        for base, caps in [("python-service", []), ("java-service", []), ("none", ["agent"]), ("none", ["mcp"])]:
+            for flat in (False, True):
+                with self.subTest(base=base, caps=caps, flat=flat):
+                    self.root = self.work / f"{base}-{''.join(caps)}-{flat}"
+                    self.create(base, *caps, flat=flat)
+                    self.assertTrue((self.root / ('.' if flat else (caps or ['backend'])[0]) / 'tests').is_dir())
+                    if caps == ["agent"]:
+                        service = self.root if flat else self.root / "agent"
+                        guide = read_text(service / "docs/business-agent.md")
+                        self.assertIn("app/business/agent.py", guide)
+                        self.assertNotIn("renderers/", guide)
+                        app = read_json(service / "application.json")
+                        self.assertNotIn("baseline", app)
+                        private = service / ".env.local"
+                        private.write_text("MODEL_NAME=local\n")
+                        self.cli("doctor", self.root)
+                        git(self.root, "add", "-f", str(private))
+                        self.cli("doctor", self.root, ok=False)
+                    if caps == ["mcp"]:
+                        service = self.root if flat else self.root / "mcp"
+                        env = service / ".env.local"
+                        self.assertIn("APP_SERVICE_VERSION=0.2.0", read_text(env))
+                        env.write_text("APP_SERVICE_VERSION=wrong\n")
+                        self.cli("doctor", self.root, ok=False)
+
+    def test_combined_services(self):
+        self.create("python-service", "algorithm")
+        (self.root / "backend/.env.local").unlink()
+        (self.root / "algorithm/.env.test").unlink()
+        report = self.cli("doctor", self.root, ok=False).replace("\\", "/")
+        self.assertIn("backend/.env.local", report)
+        self.assertIn("algorithm/.env.test", report)
+        self.assertNotIn("项目检查失败", report)
+        self.root = self.work / "pair"
+        self.create("none", "agent", "mcp")
+
+    def test_add_preserves_custom_indexes_and_refreshes_unedited_rules(self):
+        self.create("none", "agent")
+        edited = ("README.md", "docs/README.md")
+        for path in edited:
+            (self.root / path).write_bytes(b"# Team documentation\r\n")
+        output = self.cli("add", "mcp", "--target", self.root)
+        for path in edited:
+            self.assertIn(f"保留已修改的 {path}", output)
+            self.assertEqual((self.root / path).read_bytes(), b"# Team documentation\r\n")
+        rules = read_text(self.root / "AGENTS.md")
+        self.assertIn("(mcp/AGENTS.md)", rules)
+        self.assertIn("(standards/README.md)", rules)
+        self.assertNotIn("## Agent skills", rules)
+        self.cli("doctor", self.root)
+
+    def test_python_host(self):
+        self.create("python-react")
+        self.assertFalse((self.root / "frontend/src/modules/agent").exists())
+        self.assertIn("backend/src/app/bootstrap/", read_text(self.root / "AGENTS.md"))
+        (self.root / "docs/development.md").unlink()
+        self.assertIn("development.md", self.cli("doctor", self.root, ok=False))
+        rules = self.root / "frontend/AGENTS.md"
+        rules.write_text(read_text(rules) + "\n[broken](../standards/missing.md)\n", encoding="utf-8")
+        self.cli("doctor", self.root, ok=False)
+
+    def test_frontend_routes(self):
+        for base, cap in (("java-react", "algorithm"), ("python-react", "mcp")):
+            for path in ("/", "/tools/"):
+                with self.subTest(base=base, path=path):
+                    self.root = self.work / (base + str(len(path)))
+                    out = self.create(base, "agent", cap, path=path,
+                                      overrides=("--port", "agent=15073", "--port", "frontend=9050"))
+                    self.assertIn("npm install", out)
+                    self.assertIn(path + "api/agent/", read_text(self.root / "deploy/nginx/default.conf"))
+                    self.assertIn("AGENT_PROXY_TARGET=http://127.0.0.1:15073", read_text(self.root / "frontend/.env.test"))
+                    (self.root / "frontend/src/modules/AgentRoute.tsx").unlink()
+                    self.cli("doctor", self.root, ok=False)
+
+    def test_incremental(self):
+        with patch.dict(os.environ, {"GIT_AUTHOR_NAME": "Test", "GIT_COMMITTER_NAME": "Test",
+                                     "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_EMAIL": "test@example.invalid"}):
+            self.create("java-react", commit=True)
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        business = self.root / "backend/extra.md"
+        business.write_text("keep me")
+        cfg = self.root / "deploy/compose.yaml"
+        original = cfg.read_bytes()
+        cfg.write_bytes(original + b"# custom")
+        self.cli("add", "agent", "--target", self.root, ok=False)
+        self.assertFalse((self.root / "agent").exists())
+        cfg.write_bytes(original)
+        # Simulate the post-initialization skill and the team's edits, without a triage installation.
+        rules = self.root / "AGENTS.md"
+        rules.write_text(read_text(rules) + "\n## Agent skills\n\n### Issue tracker\n"
+                         "见[工单](docs/agents/issue-tracker.md)。\n\n### Domain docs\n"
+                         "见[术语](docs/agents/domain.md)。\n", encoding="utf-8")
+        (self.root / "docs/agents").mkdir()
+        (self.root / ".scratch/order").mkdir(parents=True)
+        owned = ["docs/agents/domain.md", "docs/agents/issue-tracker.md", "CLAUDE.md", "GLOSSARY.md",
+                 ".scratch/order/spec.md", "docs/STATUS.md", "standards/README.md"]
+        for name in owned:
+            (self.root / name).write_text(f"# 团队维护 {name}\n", encoding="utf-8")
+        saved = {p: p.read_bytes() for p in [rules, *(self.root / name for name in owned)]}
+        for cap in ("agent", "algorithm", "mcp"):
+            result = self.cli("add", cap, "--target", self.root)
+            self.assertIn("保留已修改的 AGENTS.md", result)
+            self.cli("doctor", self.root)
+            for path, data in saved.items():
+                self.assertEqual(path.read_bytes(), data, path)
+            self.assertFalse((self.root / "docs/agents/triage-labels.md").exists())
+            self.assertFalse((self.root / ".scratch/.gitkeep").exists())
+            self.assertIn(f"| {cap} |", read_text(self.root / "README.md"))
+            self.assertIn(f"../{cap}/docs/", read_text(self.root / "docs/README.md"))
+            self.assertEqual(business.read_text(), "keep me")
+            self.cli("add", cap, "--target", self.root, ok=False)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), "1")
+        self.assertIn("renderers/index.ts", read_text(self.root / "agent/docs/business-agent.md"))
+
+    def test_git_sources(self):
+        sources = self.work / "sources.json"
+        write_json(sources, {key: {"url": config["local_path"].as_uri(), "ref": "main"}
+                             for key, config in configuration(None).items()})
+        self.create("python-react", "agent", "mcp", overrides=("--sources", sources, "--source-mode", "git"))
+        self.assertNotIn("file://", read_text(self.root / MANIFEST))
+
+    def test_interactive_git_confirm(self):
+        repo = configuration(None)["agent"]["local_path"]
+        config = self.work / "mirror.json"
+        write_json(config, {"agent": {"url": repo.as_uri(), "ref": "main"}})
+        with patch("builtins.input", side_effect=[str(self.root), "example", "none", "agent", "", "y"]):
+            self.cli("new", "--interactive", "--source-mode", "git", "--sources", config, "--no-commit")
+        manifest = read_json(self.root / MANIFEST)
+        expected = git(repo, "rev-parse", "refs/heads/main")
+        self.assertEqual(manifest["sources"]["repos"]["agent"]["commit"], expected)
+        self.assertEqual(manifest["components"]["agent"]["source_commit"], expected)
+        self.cli("doctor", self.root)
+
+    def test_interactive_local_resolves_once(self):
+        def dirty_repo(cwd, *args, **kwargs):
+            if args[0] == "status":
+                return " M README.md"
+            return git(cwd, *args, **kwargs)
+
+        with patch("project_init.source.git", side_effect=dirty_repo) as commands, \
+                patch("builtins.input", side_effect=["agent", "", "y"]):
+            out = self.cli("new", self.root, "--name", "example", "--base", "none",
+                           "--interactive", "--no-commit")
+        self.assertEqual(out.count("存在未提交改动"), 1)
+        self.assertEqual(sum(call.args[1] == "rev-parse" for call in commands.call_args_list), 1)
+        self.cli("doctor", self.root)
+
+    def test_unversioned_directory(self):
+        source = self.work / "plain"
+        (source / "backend").mkdir(parents=True)
+        repo = configuration(None)["agent"]["local_path"]
+        from project_init.common import contract, copy_tree
+        copy_tree(repo / "backend", source / "backend", contract("agent")["include"], agent=True)
+        shutil.copyfile(source / "backend/.env.example", source / "backend/.env.local")
+        (source / "backend/app/.env.private").write_text("private")
+        config = self.work / "sources.json"
+        write_json(config, {"agent": {"local_path": "plain"}, "app": {"local_path": "missing"}})
+        self.create("none", "agent", overrides=("--sources", config))
+        self.assertFalse((self.root / "agent/.env.local").exists())
+        self.assertFalse((self.root / "agent/app/.env.private").exists())
+        self.assertIsNone(read_json(self.root / MANIFEST)["sources"]["repos"]["agent"]["commit"])

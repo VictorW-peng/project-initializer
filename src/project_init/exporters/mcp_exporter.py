@@ -1,0 +1,125 @@
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from ..common import ENVIRONMENTS, contract, copy_tree, read_json, read_text, resource, set_env, write_text
+
+
+def _service_overview(dst: Path, flat: bool, port: int) -> None:
+    docs = dst / "docs"
+    templates = resource("templates/mcp")
+    glossary = "mcp-glossary.md" if flat else "../CONTEXT.md"
+    write_text(docs / "README.md", read_text(templates / "README.md").replace("@GLOSSARY@", glossary))
+    write_text(docs / "onboarding.md", read_text(templates / "onboarding.md"))
+
+    context = dst / "CONTEXT.md"
+    if flat:
+        context = context.rename(docs / glossary)
+    terms = read_text(context).replace("它同时服务于平台维护者（做模板）和业务同事（派生工程）。", "")
+    terms = re.sub(r"(?m)^\*\*(模板|派生工程)\*\*：\n.+\n_Avoid_: .+\n\n", "", terms)
+    if flat:
+        terms = terms.replace("](docs/observability.md)", "](observability.md)")
+    write_text(context, terms)
+
+    readme = read_text(dst / "README.md").replace("# MCP Service Template", "# MCP 工具服务")
+    readme = readme.replace("单进程 MCP 服务模板", "单进程 MCP 服务")
+    readme = readme.replace("业务模块直接替换 `src/app/modules/demo/`。",
+                            "替换 `src/app/modules/demo/` 时参照[业务接入](docs/onboarding.md)。")
+    write_text(dst / "README.md", readme)
+
+    rules = read_text(dst / "AGENTS.md")
+    # Upstream places the audit rule after the last skills subsection without a heading.
+    rules = re.sub(r"(?m)^## Agent skills\n\n(?:### (?:Issue tracker|Triage labels|Domain docs)\n\n"
+                   r".+\]\(docs/agents/[\w-]+\.md\)。\n+){3}",
+                   "", rules)
+    if "## Agent skills" in rules:
+        raise ValueError("MCP 的 AGENTS.md 协作章节已变化，请核对上游文档结构")
+    rules = re.sub(r"(?m)^本目录是一个单进程 MCP 服务模板.*$",
+                   "本目录运行单进程 MCP 服务，示例模块位于 `src/app/modules/demo/`。", rules)
+    rules = re.sub(r"(?m)^- 派生工程先读 .*$",
+                   "- 以 `application.json` 为工程身份，保留 `template.json` 和锁文件。开发前阅读"
+                   "[业务接入](docs/onboarding.md)和[模块与开发边界](docs/structure.md)。", rules)
+    rules = re.sub(r"(?m)^跨项目通用要求见 `standards/README.md`.*$",
+                   "跨项目通用要求见[公共工程规范](standards/README.md)。", rules)
+    rules = rules.replace("随模板提交", "随源码提交").replace("默认端口 18082", f"默认端口 {port}")
+    rules = rules.replace(".scratch/、.runtime/", ".runtime/").replace(
+        "独立验收入口为 examples/equipment/verify.py", "接入和验证见[设备示例](examples/equipment/README.md)")
+    write_text(dst / "AGENTS.md", rules)
+
+
+def _technical_guides(docs: Path, port: int) -> None:
+    guide = read_text(docs / "guide.md")
+    guide = re.sub(r"\A# Python MCP Template\n\n单进程 MCP 服务模板.*",
+                   "# MCP 运行与配置\n\n服务使用一个 ASGI 应用和一个 `/mcp` 入口，默认直连，可选 Nacos 注册。", guide)
+    guide = guide.replace("mcp-service-template/", "./").replace("派生与注册指南", "业务接入")
+    guide = guide.replace("127.0.0.1:18082", f"127.0.0.1:{port}").replace(
+        "派生后由 `application.json` 提供，原始模板由 `pyproject.toml` 提供", "由 `application.json` 提供")
+    guide = re.sub(r"(?m)^在模板开发目录运行 .*\n\n", "", guide)
+    guide = re.sub(r"(?m)^设备巡检示例的启用.*$", "四种数据源的配置和验证见[设备示例](../examples/equipment/README.md)。", guide)
+    guide = guide.replace("；设备独立验证：`.venv/bin/python examples/equipment/verify.py`", "")
+    guide = guide.replace("及 1.2→1.3 迁移", "")
+    guide = guide.replace("（MCP-03）", "").replace("（MCP-04）", "").replace("受控执行与外部依赖mcp-03", "受控执行与外部依赖")
+    write_text(docs / "guide.md", guide)
+
+    structure = read_text(docs / "structure.md").replace("派生指南", "业务接入")
+    structure = structure.replace("`standards/templates/service-feature-design.md`（派生时复制）",
+                                  "[服务功能设计](standards/templates/service-feature-design.md)")
+    structure = structure.replace("；验证入口为 `python examples/equipment/verify.py`", "")
+    structure = structure.replace("和设备 1.3 迁移", "").replace("（MCP-03）", "").replace("（MCP-04）", "")
+    write_text(docs / "structure.md", structure)
+
+    access = read_text(docs / "access.md").replace("# MCP-05 委托", "# MCP 委托")
+    access = re.sub(r"(?ms)^## 1\.4 跨版本验收记录\n.*?(?=^## |\Z)", "", access)
+    write_text(docs / "access.md", access.rstrip() + "\n")
+    audit = read_text(docs / "observability.md").replace("Agent 模板锁定 SDK 2.3.0", "Agent 客户端示例使用 SDK 2.3.0")
+    write_text(docs / "observability.md", audit)
+
+    results = read_text(docs / "results.md").replace("（MCP-04）", "").replace("默认模板的", "示例模块的")
+    results = results.replace("复用 MCP-03 的 ", "使用 ").replace("（MCP-05 及以后的真实身份）", "")
+    results = results.replace("模板生成", "服务生成").replace("被模板按", "由服务按").replace("本模板", "本服务")
+    results = re.sub(r"(?ms)^## 设备示例 1\.3 历史迁移\n.*?(?=^## |\Z)", "", results)
+    results = re.sub(r"(?m)^\.venv/bin/python (?:scripts/verify_derivation|examples/equipment/verify)\.py.*\n"
+                     r"(?:  --external-client-python .*\n)?", "", results)
+    write_text(docs / "results.md", results)
+
+
+def _equipment_docs(example: Path) -> None:
+    # The original verification script runs init in a copy that already contains application.json.
+    equipment = read_text(example).replace("（MCP-05）", "").replace("默认模板不会注册", "服务默认不注册")
+    equipment = re.sub(r"(?m)^在已经初始化的派生工程根目录.*$", "在仅含 demo 的 MCP 服务目录中执行以下命令。", equipment)
+    equipment = equipment.replace("path/to/mcp-service-template/", "").replace("整个模板配置", "整个示例配置")
+    equipment = equipment.replace("随后合并 `src/app/modules/application.py` 中的设备模块声明，删除",
+                                  "上述命令会替换 `src/app/modules/application.py`。确认设备模块已注册后，移除")
+    equipment = equipment.replace("此独立派生工程启用", "仅启用示例时使用").replace("的软件版本仍为 `1.0.0`", "的软件版本保持不变")
+    equipment = re.sub(r"(?m)^在模板仓库（本目录所属工程）执行：\n(?:^(?!## ).*\n)*"
+                       r"^在已启用示例的派生工程中可分别执行：",
+                       "`examples/equipment/verify.py` 只适用于未初始化的模板。当前服务已有 `application.json`，"
+                       "重复初始化会失败。启用示例后，直接在服务目录验证工具和快照。", equipment)
+    equipment = equipment.replace("复制到派生工程", "复制到").replace("`.scratch/`、", "")
+    write_text(example, equipment)
+
+
+def export_mcp(root: Path, source: Path, manifest: dict) -> None:
+    part = manifest["components"]["mcp"]
+    project = manifest["project"]
+    dst = root / part["dir"]
+    copy_tree(source, dst, contract("mcp")["include"])
+    _service_overview(dst, dst == root, part["ports"]["http"])
+    _technical_guides(dst / "docs", part["ports"]["http"])
+    _equipment_docs(dst / "examples/equipment/README.md")
+
+    def invoke(*args):
+        result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "scripts/template.py", *args],
+                                cwd=dst, capture_output=True, encoding="utf-8", errors="replace")
+        if result.returncode:
+            raise ValueError(f"MCP {args[0]} 失败\n{result.stderr.strip()}")
+
+    invoke("init", project["id"] + "-mcp", project["version"])
+    version = read_json(dst / "tests/contracts/demo-tools.json")["definition_version"]
+    if not isinstance(version, str) or not version or not version.isprintable():
+        raise ValueError("无效的 MCP 工具定义版本")
+    part["definition_version"] = version
+    for env in ENVIRONMENTS:
+        set_env(dst / (".env." + env), {"APP_SERVICE_VERSION": version, "SERVER_PORT": part["ports"]["http"]})
+    invoke("check")

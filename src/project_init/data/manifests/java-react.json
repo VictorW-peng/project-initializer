@@ -1,0 +1,10 @@
+{
+  "id": "java-react",
+  "source_repo": "app",
+  "source_subdir": "java-react-template",
+  "include": ["backend", "frontend", "docs/development.md", "docs/feature-selection.md"],
+  "standards": ["java", "database", "frontend", "ui", "templates/frontend"],
+  "port_key": "SERVER_PORT",
+  "original_port": 8080,
+  "original_frontend_port": 8001
+}

@@ -1,0 +1,18 @@
+{
+  "source_mode": "git",
+  "app": {
+    "url": "https://github.com/percy-source/app-service-platform.git",
+    "ref": "main",
+    "local_path": "../app-service-platform"
+  },
+  "agent": {
+    "url": "https://github.com/VictorW-peng/agent-service-template.git",
+    "ref": "main",
+    "local_path": "../ai-agent-platform/agent-service-template"
+  },
+  "mcp": {
+    "url": "https://github.com/VictorW-peng/mcp-service-template.git",
+    "ref": "main",
+    "local_path": "../ai-agent-platform/mcp-service-template"
+  }
+}

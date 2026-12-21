@@ -1,0 +1,16 @@
+  agent:
+    build:
+      context: {context}
+      target: backend
+      args:
+        - PIP_INDEX_URL
+    env_file:
+      - path: {context}/.env.{environment}
+        required: false
+    environment:
+      APP_ENV: {environment}
+      AGENT_WORKSPACE_DIR: /service/workspace
+    volumes:
+      - "{context}/.agent-workspace:/service/workspace"
+    ports:
+      - "127.0.0.1:{port}:8000"

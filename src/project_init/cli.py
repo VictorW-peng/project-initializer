@@ -1,0 +1,144 @@
+"""Command-line entry point for project-init."""
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+
+from . import assembly, doctor, root_assets
+from .common import read_json
+from .plan import BASES, CAPABILITIES, derive_id, project_plan
+from .source import configuration, resolve
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="project-init", description="离线装配业务项目")
+    sub = cli.add_subparsers(dest="command", required=True)
+    new = sub.add_parser("new", help="新建项目")
+    new.add_argument("target", nargs="?", metavar="target_dir")
+    for key in ("name", "project-id", "version", "config", "public-path"):
+        new.add_argument("--" + key)
+    new.add_argument("--base", choices=BASES)
+    new.add_argument("--layout", choices=("flat", "monorepo"))
+    new.add_argument("--capabilities", nargs="+", action="extend", metavar="CAP")
+    new.add_argument("--no-commit", action="store_true", default=None)
+    new.add_argument("--interactive", action="store_true", help="交互填写缺失参数并确认")
+    add = sub.add_parser("add", help="在已生成的单仓中追加能力")
+    add.add_argument("capability", choices=CAPABILITIES)
+    add.add_argument("--target", type=Path, default=Path.cwd())
+    for cmd in (new, add):
+        cmd.add_argument("--source-mode", choices=("local", "git"))
+        cmd.add_argument("--sources", type=Path)
+        cmd.add_argument("--dry-run", action="store_true")
+        cmd.add_argument("--port", metavar="ROLE=PORT", action="append", default=[])
+    check = sub.add_parser("doctor", help="离线只读检查")
+    check.add_argument("target", type=Path, nargs="?", default=Path.cwd())
+    return cli
+
+
+def parse_ports(items):
+    ports = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not raw.isascii() or not raw.isdecimal() or key in ports:
+            raise ValueError(f"端口应为不重复的 role=port，收到 {item}")
+        ports[key] = int(raw)
+    return ports
+
+
+def capabilities(values):
+    return [name for item in values for name in item.replace(",", " ").split()]
+
+
+def options(args):
+    config = read_json(Path(args.config)) if args.config else {}
+    keys = {"name", "project_id", "base", "layout", "capabilities", "public_path", "version",
+            "source_mode", "sources", "target_dir", "ports", "no_commit"}
+    if unknown := config.keys() - keys:
+        raise ValueError(f"未知配置项 {sorted(unknown)}")
+    if args.sources is None and config.get("sources") is not None:
+        if not isinstance(config["sources"], str) or not config["sources"].strip():
+            raise ValueError("sources 应为来源配置文件路径或 null")
+        config["sources"] = Path(args.config).resolve().parent / config["sources"]
+    for key in keys - {"ports", "capabilities"}:
+        v = getattr(args, "target" if key == "target_dir" else key)
+        if v is not None:
+            config[key] = v
+    if args.capabilities:
+        config["capabilities"] = capabilities(args.capabilities)
+    ports = config.setdefault("ports", {})
+    if not isinstance(ports, dict):
+        raise ValueError("ports 应为角色与整数端口的映射")
+    ports.update(parse_ports(args.port))
+    interactive = args.interactive or (sys.stdin.isatty() and not args.config and
+                                       (not args.name or not args.target or not args.base))
+    if interactive:
+        for key, prompt in (("target_dir", "目标目录"), ("name", "项目显示名"),
+                            ("base", "底座 (" + ", ".join(BASES) + ")")):
+            if not config.get(key):
+                config[key] = input(prompt + " > ").strip()
+        if "capabilities" not in config:
+            config["capabilities"] = capabilities([input("附加能力 (agent algorithm mcp，逗号或空格分隔) > ")])
+        if "layout" not in config:
+            config["layout"] = input("布局 (monorepo/flat，默认 monorepo) > ").strip() or "monorepo"
+    if not all(config.get(k) for k in ("target_dir", "name", "base")):
+        raise ValueError("需指定目标目录、--name 和 --base，可用 --interactive 启动向导")
+    raw = Path(config.pop("target_dir")).expanduser().absolute()
+    assembly.empty_target(raw)
+    target = raw.resolve()
+    if interactive and "project_id" not in config and not derive_id(config["name"], target):
+        config["project_id"] = input("项目标识 (ASCII kebab-case) > ").strip()
+    sources = configuration(config.pop("sources", None))
+    no_commit = config.pop("no_commit", False)
+    if not isinstance(no_commit, bool):
+        raise ValueError("no_commit 应为布尔值")
+    return target, project_plan(target, **config), sources, no_commit, interactive
+
+
+def preview(root, manifest, roles, configs, mode, **flags):
+    # Unfetched Git refs have no commit yet. Keep these placeholders out of the execution manifest.
+    plan = deepcopy(manifest)
+    resolve(plan, roles, configs, None, mode)
+    print(json.dumps({"target": root.as_posix(), "source_mode": mode, **flags, **plan},
+                     ensure_ascii=False, indent=2))
+    return plan
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        if args.command == "doctor":
+            report = doctor.inspect(args.target.resolve())
+            report.show()
+            return int(bool(report.errors))
+        if args.command == "new":
+            root, manifest, configs, no_commit, interactive = options(args)
+            if args.dry_run or interactive:
+                mode = manifest["sources"]["mode"]
+                plan = preview(root, manifest, list(manifest["components"]), configs, mode, commit=not no_commit)
+                if args.dry_run or input("按计划创建项目？[y/N] ").strip().lower() not in ("y", "yes"):
+                    return 0
+                if mode == "local":
+                    manifest = plan
+            report = assembly.create(root, manifest, configs, no_commit)
+            report.show()
+            print(f"INFO 已创建 {root}")
+            print(f"INFO {root_assets.SKILL_HINT}")
+        else:
+            ports = parse_ports(args.port)
+            if ports.keys() - {args.capability}:
+                raise ValueError("add 仅支持覆盖新增能力的端口")
+            root = args.target.resolve()
+            port = ports.get(args.capability)
+            configs = configuration(args.sources)
+            if args.dry_run:
+                old = doctor.read_manifest(root)
+                plan = assembly.additional_plan(old, args.capability, port)
+                preview(root, plan, [args.capability], configs, args.source_mode or old["sources"]["mode"],
+                        add=args.capability, commit=False)
+            else:
+                assembly.add(root, args.capability, port, configs, args.source_mode)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1

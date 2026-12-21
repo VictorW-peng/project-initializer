@@ -1,0 +1,1 @@
+"""Offline platform project initializer."""

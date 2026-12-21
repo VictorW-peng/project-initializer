@@ -1,0 +1,58 @@
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+
+from project_init import assembly, root_assets
+from project_init.common import read_text, write_text
+from project_init.plan import project_plan
+from project_init.source import configuration, resolve
+
+
+@unittest.skipUnless(all(configuration(None)[key]["local_path"].is_dir() for key in ("mcp", "app")),
+                     "需要本地 MCP 和公共规范源")
+class McpDocsTests(unittest.TestCase):
+    def check_links(self, root, dst):
+        for doc in dst.rglob("*.md"):
+            if doc.is_relative_to(root / "standards"):
+                continue
+            body = read_text(doc)
+            self.assertNotRegex(body, r"## Agent skills|docs/agents/|template\.py init|mcp-service-template")
+            for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", body):
+                if "://" not in link:
+                    self.assertTrue((doc.parent / link).exists(), f"{doc} -> {link}")
+
+    def test_service_docs(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            for layout in ("flat", "monorepo"):
+                with self.subTest(layout=layout):
+                    root = work / layout
+                    plan = project_plan(root, "demo", "none", ["mcp"], layout=layout, ports={"mcp": 15555})
+                    sources = resolve(plan, ["mcp"], configuration(None), work / ("sources-" + layout), "local")
+                    source = sources["mcp"]
+                    # Exercise changes to the temporary Git snapshot only.
+                    extra_sections = []
+                    if layout == "monorepo" and source.is_relative_to(work):
+                        extra_sections = ["AGENTS.md", "docs/access.md", "docs/results.md"]
+                        for path in extra_sections:
+                            write_text(source / path, read_text(source / path) + "\n## 新增技术规则\n")
+                    assembly.export(root, plan, sources, ["mcp"])
+                    root_assets.render(root, plan)
+                    dst = root / plan["components"]["mcp"]["dir"]
+                    self.assertFalse((root / "CONTEXT.md").exists())
+                    for path in (".scratch", "docs/agents", "docs/adr", "docs/initialization.md"):
+                        self.assertFalse((dst / path).exists(), path)
+                    glossary = "docs/mcp-glossary.md" if layout == "flat" else "CONTEXT.md"
+                    self.assertIn("**工具契约**", read_text(dst / glossary))
+                    self.assertIn(Path(glossary).name, read_text(dst / "docs/README.md"))
+                    entry = "(onboarding.md)" if layout == "flat" else "(../mcp/docs/README.md)"
+                    self.assertIn(entry, read_text(root / "docs/README.md"))
+                    self.assertIn("OBSERVABILITY_AUDIT_HMAC_SECRET", read_text(dst / "AGENTS.md"))
+                    self.assertIn("order_limit", read_text(dst / "docs/onboarding.md"))
+                    self.assertIn("127.0.0.1:15555/mcp", read_text(dst / "docs/guide.md"))
+                    for path in ("scripts/template.py", "tests/test_template.py", "examples/equipment/verify.py"):
+                        self.assertEqual((source / path).read_bytes(), (dst / path).read_bytes())
+                    for path in extra_sections:
+                        self.assertIn("## 新增技术规则", read_text(dst / path))
+                    self.check_links(root, dst)
