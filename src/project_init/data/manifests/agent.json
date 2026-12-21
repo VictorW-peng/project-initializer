@@ -1,5 +1,6 @@
 {
   "id": "agent",
+  "runtime": {"health_path": "/api/health"},
   "source_repo": "agent",
   "source_subdir": "backend",
   "include": [

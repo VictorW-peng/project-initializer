@@ -1,5 +1,9 @@
 {
   "id": "java-react",
+  "runtime": {
+    "backend": {"health_path": "/api/actuator/health/readiness"},
+    "frontend": {"health_path": "/"}
+  },
   "source_repo": "app",
   "source_subdir": "java-react-template",
   "include": ["backend", "frontend", "docs/development.md", "docs/feature-selection.md"],

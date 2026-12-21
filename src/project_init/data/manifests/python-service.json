@@ -1,5 +1,6 @@
 {
   "id": "python-service",
+  "runtime": {"health_path": "/health"},
   "source_repo": "app",
   "source_subdir": "python-service-template",
   "include": [

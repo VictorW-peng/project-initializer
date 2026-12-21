@@ -44,6 +44,8 @@ class WizardTests(unittest.TestCase):
             with self.subTest(base=base):
                 out, create = self.answer(*self.info, str(i), "1，2,3", "1")
                 target, plan, _ = create.call_args.args
+                self.assertEqual(plan["initializer"], {"created_version": "0.2.0", "current_version": "0.2.0"})
+                self.assertIn("check.ps1", out)
                 self.assertEqual(target, self.folder / "quality-system")
                 self.assertEqual(plan["sources"]["mode"], "git")
                 self.assertEqual(plan["project"]["layout"], "monorepo")
@@ -191,6 +193,7 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertFalse((project / ".scratch").exists())
         self.assertFalse((project / "docs/agents").exists())
         manifest = read_json(project / MANIFEST)
+        self.assertEqual(manifest["initializer"], {"created_version": "0.2.0", "current_version": "0.2.0"})
         self.assertEqual(manifest["sources"]["mode"], "git")
         self.assertEqual(manifest["project"]["name"], "质量管理系统")
         self.assertEqual(set(manifest["components"]), {"backend", "frontend", "agent", "algorithm", "mcp"})

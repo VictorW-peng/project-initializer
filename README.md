@@ -8,6 +8,20 @@ Windows 用户双击 **[start.bat](start.bat)**，按中文提示选择项目类
 
 给同事使用时，将 `start.bat`、`sources.json` 和完整的 `src/` 放在同一目录。详细示例见[使用说明](docs/quickstart.txt)。
 
+## 运行新项目
+
+v0.2.0 生成的项目可以脱离初始化工具运行。在**生成的业务项目根目录**按顺序执行下表中的命令。先按检查结果和项目内的 `docs/STATUS.md` 准备工具、私有配置和外部依赖，首次使用或依赖变更后再安装。
+
+| 操作 | Windows PowerShell | Linux / WSL |
+| --- | --- | --- |
+| 检查本机环境 | `.\scripts\check.ps1` | `bash scripts/check.sh` |
+| 安装项目依赖 | `.\scripts\install.ps1` | `bash scripts/install.sh` |
+| 本地启动 | `.\scripts\dev.ps1 start local` | `bash scripts/dev.sh start local` |
+| 查看状态 | `.\scripts\dev.ps1 status` | `bash scripts/dev.sh status` |
+| 停止 | `.\scripts\dev.ps1 stop` | `bash scripts/dev.sh stop` |
+
+例如，暂时只开发 Web 前后端时，在每条命令末尾加 `-Services backend,frontend` 或 `--services backend,frontend`。未选择的 Agent 不需要先配置模型。项目实际入口地址见生成的 `README.md`。旧项目仍按原有脚本操作，详见[版本兼容说明](docs/cli.md#业务仓本地运行与版本兼容)。
+
 ## 首次使用工程技能（可选）
 
 新项目自带基础 `AGENTS.md` 和各组件的技术约定。初始化器不预设工单系统、标签或领域文档布局，也不会自动运行技能。
@@ -41,7 +55,7 @@ Windows 用户双击 **[start.bat](start.bat)**，按中文提示选择项目类
 
 ## 验证
 
-在工具仓根目录运行标准库测试。集成测试需要三套实际上游目录，缺少时会跳过对应测试。浅克隆用例使用本地 Git 镜像，不会向远端推送。
+在工具仓根目录运行标准库测试。集成测试需要三套实际上游目录，缺少时会跳过对应测试。浅克隆用例使用本地 Git 镜像，不会向远端推送。脚本测试按当前系统执行 PowerShell 或 Bash，状态测试仅使用本机临时 HTTP 测试端点。前端锁测试使用 Node.js、Git 和 npm 替身，不下载应用依赖。
 
 ```powershell
 $env:PYTHONPATH = "$PWD/src"

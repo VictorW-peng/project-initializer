@@ -78,7 +78,7 @@ class RootAssetsTest(unittest.TestCase):
             for image in ("BACKEND", "FRONTEND", "ALGORITHM", "MCP"):
                 self.assertIn(f"${{{image}_IMAGE}}", compose)
         status = read_text(self.root / "docs/STATUS.md")
-        for task in ("npm install", "AccessPolicy", "MCP_DELEGATION_ISSUER", "check-bundle-budget.mjs"):
+        for task in ("install.ps1 -Services frontend", "AccessPolicy", "MCP_DELEGATION_ISSUER", "check-bundle-budget.mjs"):
             self.assertIn(task, status)
         for script in ("dev.sh", "dev.ps1"):
             text = read_text(self.root / "scripts" / script)

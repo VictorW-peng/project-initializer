@@ -2,24 +2,161 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-services=(@SERVICES@)
-if [[ $# -gt 2 || ! ${2-local} =~ ^(local|test)$ || (${1-} == stop && $# -ne 1) ]]; then
-    echo 'Usage: bash scripts/dev.sh start [local|test] | stop' >&2
+declare -a roles=() selected=()
+declare -A dirs templates ports paths
+register() {
+    roles+=("$1")
+    dirs[$1]=$2 templates[$1]=$3 ports[$1]=$4 paths[$1]=$5
+}
+@COMPONENTS@
+
+usage() {
+    echo "Usage: bash scripts/dev.sh start [local|test] | stop | status | check | install [--services role,...]" >&2
+    echo "Available services: ${roles[*]}" >&2
     exit 2
+}
+
+action=${1-}
+environment=local
+case "$action" in start|stop|status|check|install) shift ;; *) usage ;; esac
+if [[ $action == start && ${1-} =~ ^(local|test)$ ]]; then environment=$1; shift; fi
+if (( $# )); then
+    [[ $# == 2 && $1 == --services && ${2-} =~ ^[a-z]+(,[a-z]+)*$ ]] || usage
+    IFS=, read -ra requested <<< "$2"
+    for role in "${requested[@]}"; do
+        [[ -n ${dirs[$role]-} && " ${selected[*]} " != *" $role "* ]] || usage
+        selected+=("$role")
+    done
+else
+    selected=("${roles[@]}")
 fi
-case "${1-}" in
-    start)
-        for directory in "${services[@]}"; do
-            (cd "$root/$directory" && bash ./start.sh "${2-local}")
+order=()
+for role in "${roles[@]}"; do
+    [[ " ${selected[*]} " == *" $role "* ]] || continue
+    if [[ $action == stop ]]; then order=("$role" "${order[@]}"); else order+=("$role"); fi
+done
+
+# Inspect only known keys. Never source an environment file or display its contents.
+configured() {
+    local key=$1 value=${!1-} file
+    if [[ ! -v $key ]]; then
+        for file in "${@:2}"; do
+            [[ -f $file ]] || continue
+            value=$(grep -m1 "^$key=" "$file" || :)
+            [[ -z $value ]] || { value=${value#*=}; break; }
         done
-        ;;
-    stop)
-        for ((i=${#services[@]}-1; i>=0; --i)); do
-            (cd "$root/${services[i]}" && bash ./stop.sh)
-        done
-        ;;
-    *)
-        echo 'Usage: bash scripts/dev.sh start [local|test] | stop' >&2
-        exit 2
-        ;;
-esac
+    fi
+    value=${value//[\"\'[:space:]]/}
+    [[ -n $value && $value != '#'* && $value != *REPLACE_WITH_* && $value != *replace-me* ]]
+}
+
+check_service() {
+    local kind=${templates[$role]} tool file key receipt rc=0
+    local files=(install.sh start.sh stop.sh) tools=(setsid)
+    if [[ $role == agent ]]; then files+=(.env.example); else files+=(.env.local); fi
+    if [[ $role == frontend ]]; then
+        files+=(package.json package-lock.json .npmrc)
+        tools+=(node npm)
+        receipt=node_modules/.frontend-lock.sha256
+    elif [[ $kind == java-* ]]; then
+        files+=(pom.xml)
+        tools+=(java javac mvn)
+        if [[ $kind == java-react ]]; then
+            files+=(check-toolchain.sh)
+            receipt=.runtime/pom.sha256
+            for key in DATABASE_URL DATABASE_USERNAME DATABASE_PASSWORD TOKEN_SECRET; do
+                configured "$key" .env.local.local .env.local || echo "[WARN] $role configure $key for local"
+            done
+        else
+            receipt=target/classes
+        fi
+    else
+        files+=(pyproject.toml uv.lock)
+        if [[ $kind == python-react && -n ${UV_BIN-} ]]; then
+            command -v "$UV_BIN" >/dev/null || { echo "[FAIL] $role check UV_BIN"; rc=1; }
+        else
+            tools+=(uv)
+        fi
+        if ! command -v python3 >/dev/null; then echo "[WARN] $role confirm uv can locate the required interpreter"; fi
+        receipt=.venv/bin/python
+        case "$kind" in
+            agent)
+                for key in OPENAI_BASE_URL OPENAI_MODEL OPENAI_API_KEY; do
+                    configured "$key" .env.local || echo "[WARN] $role configure $key in private .env.local or process environment"
+                done ;;
+            python-react)
+                configured DATABASE__URL .env.local || echo "[WARN] $role configure DATABASE__URL for local" ;;
+            python-service) receipt=${SERVICE_VENV:-.venv}/.service-mode ;;
+        esac
+    fi
+    case "$kind" in agent|mcp|*-service) tools+=(flock curl) ;; esac
+    for file in "${files[@]}"; do
+        if [[ ! -f $file ]]; then echo "[FAIL] $role restore $file"; rc=1; fi
+    done
+    for tool in "${tools[@]}"; do
+        if ! command -v "$tool" >/dev/null; then echo "[FAIL] $role install $tool or check PATH"; rc=1; fi
+    done
+    if [[ -f check-toolchain.sh ]]; then
+        if ! bash ./check-toolchain.sh >/dev/null 2>&1; then
+            echo "[FAIL] $role inspect toolchain with bash ./check-toolchain.sh"
+            rc=1
+        else echo "[OK] $role native toolchain check"; fi
+    else
+        echo "[NOT CHECKED] $role tool versions (no native check)"
+    fi
+    if [[ ! -e $receipt ]] || [[ $kind == python-service && $(<"$receipt") != http ]]; then
+        echo "[WARN] $role dependencies missing; run bash scripts/install.sh --services $role"
+    else
+        echo "[OK] $role dependency files present; native scripts verify consistency"
+    fi
+    if [[ $role == backend && $kind == *-react ]]; then echo "[NOT CHECKED] $role database and external connectivity"; fi
+    if (( rc == 0 )); then echo "[OK] $role required files and commands found"; fi
+    return "$rc"
+}
+
+status_service() {
+    local port=${ports[$role]} native code state=Unknown
+    if [[ -f status.sh ]] && native=$(timeout 3 bash ./status.sh 2>/dev/null) && [[ $native == Stopped ]]; then
+        state=Stopped
+    elif code=$(curl -q --noproxy '*' --max-time 2 -s -o /dev/null -w '%{http_code}' \
+        "http://127.0.0.1:$port${paths[$role]}" 2>/dev/null); then
+        if [[ $code == 2?? ]]; then state='Accessible (HTTP only)'; else state='Not ready'; fi
+    fi
+    printf '%s %s %s\n' "$role" "$port" "$state"
+}
+
+run_service() (
+    cd "$root/${dirs[$role]}" || return 1
+    case "$action" in
+        check) check_service ;;
+        status) status_service ;;
+        start) bash ./start.sh "$environment" ;;
+        stop) bash ./stop.sh ;;
+        install)
+            if [[ $role == frontend && -n ${dirs[agent]-} ]]; then
+                node "$root/scripts/sync-agent-lock.cjs" || return 1
+            fi
+            if [[ ${templates[$role]} == python-service ]]; then bash ./install.sh http
+            else bash ./install.sh; fi ;;
+    esac
+)
+
+result=0
+for i in "${!order[@]}"; do
+    role=${order[i]}
+    echo "[$role] $action"
+    if ! run_service; then
+        if [[ $action == status ]]; then echo "$role ${ports[$role]} Unknown"; continue; fi
+        result=1
+        [[ $action == check ]] && continue
+        echo "[FAIL] $action failed: $role" >&2
+        echo "Completed: ${order[*]:0:i}" >&2
+        echo "Remaining: ${order[*]:i+1}" >&2
+        echo "Fix the failure and retry with --services $role" >&2
+        if [[ $action == start && $i -gt 0 ]]; then
+            (IFS=,; echo "To stop completed services run bash scripts/dev.sh stop --services ${order[*]:0:i}") >&2
+        fi
+        break
+    fi
+done
+exit "$result"

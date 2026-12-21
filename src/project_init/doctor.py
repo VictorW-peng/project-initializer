@@ -6,6 +6,7 @@ import re
 
 from .common import ENVIRONMENTS, blocked, check_path, contract, read_json, read_text
 from .plan import MANIFEST, validate_manifest
+from .root_assets import component_lines
 from .source import git
 from .standards import LINK
 from .wiring import check_wiring
@@ -60,6 +61,22 @@ def require(root, entries, errors):
             errors.append(f"缺少文件 {name}")
 
 
+def inspect_scripts(root, manifest, errors):
+    for extension in ("sh", "ps1"):
+        require(root, [f"scripts/{cmd}.{extension}" for cmd in ("check", "install")], errors)
+        path = root / "scripts" / f"dev.{extension}"
+        if not path.is_file():
+            continue
+        # Check the generated component list without invoking scripts or inspecting private settings.
+        body = read_text(path)
+        prefix = "register '" if extension == "sh" else "[pscustomobject]@{Role="
+        expected = (",\n" if extension == "ps1" else "\n").join(component_lines(manifest, extension))
+        if expected not in body or body.count(prefix) != len(manifest["components"]):
+            errors.append(f"scripts/{path.name} 的组件、顺序、端口或健康路径与项目清单不一致")
+    if manifest["wiring"]["agent"]:
+        require(root, ["scripts/sync-agent-lock.cjs"], errors)
+
+
 def value(path, key, expected, errors):
     values = re.findall(rf"^{re.escape(key)}=(.*)$", read_text(path), re.M)
     if values != [str(expected)]:
@@ -76,6 +93,8 @@ def inspect_component(root, role, part, m, visible, report):
         errors.append(f"缺少组件目录 {directory}")
         return
     entries = ["AGENTS.md", "start.sh", "stop.sh", "windows/start.ps1", "windows/stop.ps1"]
+    if "initializer" in m:
+        entries += ["install.sh", "windows/install.ps1"]
     if role == "frontend":
         entries.extend(["package.json", "package-lock.json", "vite.config.ts", "src/app/App.tsx"])
         key = "FRONTEND_PORT"
@@ -133,6 +152,8 @@ def inspect(root: Path) -> Report:
         m = read_manifest(root)
         parts = m["components"]
         require(root, ROOT_FILES, errors)
+        if "initializer" in m:
+            inspect_scripts(root, m, errors)
         if "frontend" in parts:
             require(root, ["deploy/nginx/default.conf"], errors)
         if m["standards"]:

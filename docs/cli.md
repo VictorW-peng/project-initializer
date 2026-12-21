@@ -69,4 +69,14 @@ python -B project-init.py add mcp --target ../orders
 
 `new` 生成项目与组件的技术说明。使用工程技能时，在业务仓根目录单独调用 `$setup-matt-pocock-skills`。未配置技能也能运行 `doctor` 和 `add`。追加时，工具保留业务组已修改的根协作规则、项目说明、文档索引、集成待办和公共规范索引，提示需要手动补充的文件。已有工单和技能配置保持原样。
 
-生成后先看业务仓的 `docs/STATUS.md`。Agent 采用直接复制，未生成发布基线。带聊天页面的项目须在 `frontend/` 执行一次 `npm install` 并提交更新的锁文件，再恢复使用 `npm ci`。还需按项目配置模型、正式认证、外部镜像和业务协议。初始化器不会替用户执行这些步骤。
+## 业务仓本地运行与版本兼容
+
+v0.2.0 新项目的 `project-manifest.json` 记录 `initializer.created_version` 和 `initializer.current_version`。`--version` 仍指定业务应用版本。缺少 `initializer` 的首版项目保留原有脚本和操作方式。`doctor` 和 `add` 均不会升级工程版本。
+
+生成后按[项目运行步骤](../README.md#运行新项目)在业务仓操作。`check` 本地检查工具、配置准备和已有依赖。`doctor` 只检查工程文件。`install` 调用组件安装入口，Windows 和 Linux 各自安装。`dev` 支持 `start [local|test]`、`stop` 和 `status`。Bash 脚本需要 Bash 4+，HTTP 状态查询使用 curl。
+
+所有入口默认操作全部角色。按需追加 `-Services backend,frontend`（PowerShell）或 `--services backend,frontend`（Bash），只填写项目已有角色。启动中断后已启动的服务继续运行，按提示停止或重试。`status` 只报告本机探测结果，无法确认时显示 `Unknown`。
+
+在 v0.2.0 项目中，接入 Agent 时若由工具新增 `react-markdown`，首次显式安装前端会先在隔离目录同步锁文件，再交给原生脚本安装。成功后请审阅并提交 `frontend/package-lock.json`。已有未提交的锁文件改动或无关依赖冲突会阻止同步。使用 `--no-commit` 且尚无首次提交时，无法通过 Git 区分原始锁与手工编辑，请在首次安装前核对锁文件。已匹配的锁不会重复同步。
+
+Agent 采用直接复制，未生成发布基线。仍需按业务仓 `docs/STATUS.md` 配置模型、正式认证、外部镜像和业务协议。

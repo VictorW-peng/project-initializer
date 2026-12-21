@@ -1,5 +1,9 @@
 {
   "id": "python-react",
+  "runtime": {
+    "backend": {"health_path": "/health/readiness"},
+    "frontend": {"health_path": "/"}
+  },
   "source_repo": "app",
   "source_subdir": "python-react-template",
   "include": ["backend", "frontend", "docs/development.md"],

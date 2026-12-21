@@ -10,6 +10,17 @@
 4. 核对生成清单。输入 1 创建，输入 2 返回修改，输入 0 取消。
    创建成功后打开项目目录，先看 README.md 和 docs\STATUS.md。
 
+运行新项目（v0.2.0）
+在新项目根目录打开 PowerShell。按检查结果准备工具、配置和外部依赖。
+检查环境    .\scripts\check.ps1
+首次安装    .\scripts\install.ps1
+启动项目    .\scripts\dev.ps1 start local
+查看状态    .\scripts\dev.ps1 status
+停止项目    .\scripts\dev.ps1 stop
+
+只开发 Web 前后端时，每条命令末尾都可以加 -Services backend,frontend。
+启动成功后按项目 README.md 中的地址访问。
+
 可选的工程技能
 需要使用这些技能时，在已安装技能的 Codex 中打开新业务项目根目录，
 首次使用前运行一次 $setup-matt-pocock-skills，按提示确认配置。

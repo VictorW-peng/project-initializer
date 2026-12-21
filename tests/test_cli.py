@@ -11,7 +11,7 @@ from unittest.mock import patch
 from project_init import assembly
 from project_init.cli import main
 from project_init.common import read_json, read_text, write_json
-from project_init.plan import MANIFEST
+from project_init.plan import MANIFEST, project_plan
 from project_init.source import configuration, git
 
 
@@ -102,6 +102,9 @@ class IntegrationTests(CommandCase):
             args.extend(["--public-path", path])
         output = self.cli(*args, *overrides)
         self.cli("doctor", self.root)
+        manifest = read_json(self.root / MANIFEST)
+        self.assertEqual(manifest["initializer"], {"created_version": "0.2.0", "current_version": "0.2.0"})
+        self.assertIn("check.ps1", output)
         self.assertIn("$setup-matt-pocock-skills", output)
         for path in (".scratch", "docs/agents", "GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "CONTEXT.md",
                      "mcp/docs/agents", "mcp/docs/adr", "mcp/docs/initialization.md"):
@@ -181,7 +184,10 @@ class IntegrationTests(CommandCase):
                     self.root = self.work / (base + str(len(path)))
                     out = self.create(base, "agent", cap, path=path,
                                       overrides=("--port", "agent=15073", "--port", "frontend=9050"))
-                    self.assertIn("npm install", out)
+                    self.assertIn("install.ps1 -Services frontend", out)
+                    self.assertIn("sync-agent-lock.cjs", [p.name for p in (self.root / "scripts").iterdir()])
+                    self.assertEqual(read_json(self.root / MANIFEST)["wiring"]["agent_lock"],
+                                     {"dependency": "react-markdown", "version": "10.1.0"})
                     self.assertIn(path + "api/agent/", read_text(self.root / "deploy/nginx/default.conf"))
                     self.assertIn("AGENT_PROXY_TARGET=http://127.0.0.1:15073", read_text(self.root / "frontend/.env.test"))
                     (self.root / "frontend/src/modules/AgentRoute.tsx").unlink()
@@ -226,6 +232,40 @@ class IntegrationTests(CommandCase):
             self.cli("add", cap, "--target", self.root, ok=False)
         self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), "1")
         self.assertIn("renderers/index.ts", read_text(self.root / "agent/docs/business-agent.md"))
+
+    def test_legacy_project_stays_legacy(self):
+        plan = project_plan(self.root, "orders", "java-react", version="2.3.4")
+        del plan["initializer"]
+        assembly.create(self.root, plan, configuration(None), no_commit=True)
+        self.cli("doctor", self.root)
+        self.cli("add", "agent", "--target", self.root)
+        self.cli("doctor", self.root)
+        old = read_json(self.root / MANIFEST)
+        self.assertNotIn("initializer", old)
+        self.assertEqual(old["project"]["version"], "2.3.4")
+        self.assertEqual(old["wiring"], {"agent": True})
+        self.assertIn("npm install", read_text(self.root / "docs/STATUS.md"))
+        for name in ("check.ps1", "install.sh", "sync-agent-lock.cjs"):
+            self.assertFalse((self.root / "scripts" / name).exists())
+        self.assertIn("'agent'", read_text(self.root / "scripts/dev.ps1"))
+
+    def test_runtime_doctor_and_conflict(self):
+        self.create("none", "agent", overrides=("--version", "2.1.3"))
+        plan = read_json(self.root / MANIFEST)
+        self.assertEqual(plan["project"]["version"], "2.1.3")
+        dev = self.root / "scripts/dev.sh"
+        content = read_text(dev)
+        dev.write_text(content.replace("15002", "15003"), encoding="utf-8")
+        self.assertIn("scripts/dev.sh", self.cli("doctor", self.root, ok=False))
+        dev.write_text(content + "# team edit\n", encoding="utf-8")
+        self.assertIn("dev.sh", self.cli("add", "mcp", "--target", self.root, ok=False))
+        self.assertFalse((self.root / "mcp").exists())
+        self.assertEqual(read_json(self.root / MANIFEST), plan)
+        (self.root / "scripts/check.ps1").unlink()
+        self.assertIn("check.ps1", self.cli("doctor", self.root, ok=False))
+        plan["initializer"]["current_version"] = "9.0.0"
+        write_json(self.root / MANIFEST, plan)
+        self.assertIn("current_version", self.cli("doctor", self.root, ok=False))
 
     def test_git_sources(self):
         sources = self.work / "sources.json"

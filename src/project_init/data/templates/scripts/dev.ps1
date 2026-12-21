@@ -1,26 +1,197 @@
 #Requires -Version 5.1
 param(
     [Parameter(Mandatory, Position=0)]
-    [ValidateSet('start', 'stop')][string]$Action,
+    [ValidateSet('start', 'stop', 'status', 'check', 'install')][string]$Action,
     [Parameter(Position=1)]
-    [ValidateSet('local', 'test')][string]$Environment = 'local'
+    [ValidateSet('local', 'test')][string]$Environment = 'local',
+    [Parameter()][ValidateNotNullOrEmpty()][string[]]$Services
 )
 $ErrorActionPreference = 'Stop'
-if ($Action -eq 'stop' -and $PSBoundParameters.ContainsKey('Environment')) {
-    throw 'Usage: dev.ps1 start [local|test] | stop'
+if ($Action -ne 'start' -and $PSBoundParameters.ContainsKey('Environment')) {
+    throw 'Only start accepts an environment (local or test).'
 }
-$root = Split-Path -Parent $PSScriptRoot
-$services = @(@SERVICES@)
-if ($Action -eq 'stop') { [array]::Reverse($services) }
-foreach ($directory in $services) {
-    Push-Location -LiteralPath (Join-Path $root $directory)
-    try {
-        if ($Action -eq 'start') {
-            & .\windows\start.ps1 -Environment $Environment
-        } else {
-            & .\windows\stop.ps1
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$components = @(@COMPONENTS@)
+$selected = $components
+if ($PSBoundParameters.ContainsKey('Services')) {
+    $names = @()
+    foreach ($name in ($Services -split ',')) {
+        if ($name -notin $components.Role -or $name -in $names) {
+            throw "Unknown, empty or duplicate service. Available: $($components.Role -join ', ')"
         }
-    } finally {
-        Pop-Location
+        $names += $name
+    }
+    $selected = @($components | Where-Object { $_.Role -in $names })
+}
+if ($Action -eq 'stop') { [array]::Reverse($selected) }
+
+function Test-JavaTools {
+    # The check-toolchain wrapper creates a control lock. Reuse its read-only check.
+    . .\windows\common.ps1
+    . .\windows\project.ps1
+    if (Get-Command Get-MavenTools -CommandType Function -ErrorAction SilentlyContinue) {
+        Get-MavenTools
+        Write-Output '[OK] Java and Maven toolchain'
+    } else {
+        Write-Output '[NOT CHECKED] Run windows/check-toolchain.ps1 to verify Java and Maven.'
     }
 }
+
+function Test-LocalSettings($Keys, $Files) {
+    # Read assignments as data. Process variables take priority over file defaults.
+    $values = @{}
+    foreach ($file in $Files) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        foreach ($line in Get-Content -LiteralPath $file -Encoding UTF8) {
+            if ($line -match '^\s*(?:export\s+)?(\w+)\s*=(.*)$' -and $Matches[1] -in $Keys) {
+                $values[$Matches[1]] = $Matches[2].Trim().Trim('"', "'")
+            }
+        }
+    }
+    foreach ($key in $Keys) {
+        $value = [Environment]::GetEnvironmentVariable($key)
+        if ($null -eq $value) { $value = $values[$key] }
+        if ([string]::IsNullOrWhiteSpace($value) -or $value -match '^#|REPLACE_WITH_|replace-me') {
+            Write-Output "[WARN] Configure $key in the process environment or local private settings."
+        }
+    }
+}
+
+function Test-Component($Item) {
+    $role = $Item.Role
+    $files = @('windows/install.ps1', 'windows/start.ps1', 'windows/stop.ps1')
+    if ($role -eq 'agent') {
+        $files += '.env.example'
+        Test-LocalSettings @('OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL') '.env.local'
+    } else { $files += '.env.local' }
+    if ($role -eq 'backend' -and $Item.Template -like '*-react') {
+        if ($Item.Template -eq 'java-react') {
+            Test-LocalSettings @('DATABASE_URL', 'DATABASE_USERNAME', 'DATABASE_PASSWORD', 'TOKEN_SECRET') @('.env.local', '.env.local.local')
+        } else { Test-LocalSettings 'DATABASE__URL' '.env.local' }
+        Write-Output '[NOT CHECKED] Confirm database and external dependencies before starting.'
+    }
+    $tools = @()
+    $receipt = $null
+    if ($role -eq 'frontend') {
+        $files += 'package.json', 'package-lock.json', '.npmrc'
+        $tools = 'node.exe', 'npm.cmd'
+        $receipt = 'node_modules/.windows-dependencies.json'
+    } elseif ($Item.Template -like 'java-*') {
+        $files += 'pom.xml'
+        $tools = @('mvn.cmd')
+        if (-not $env:JAVA_HOME) { $tools += 'java.exe', 'javac.exe' }
+    } else {
+        $files += 'pyproject.toml', 'uv.lock'
+        $tools = @('uv.exe')
+        $venv = '.venv-windows'
+        if ($Item.Template -eq 'python-service' -and $env:SERVICE_VENV) { $venv = $env:SERVICE_VENV }
+        $receipt = Join-Path $venv 'Scripts/python.exe'
+        if (-not (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+            Write-Output '[WARN] Python not on PATH. Check that uv can locate the required interpreter.'
+        }
+    }
+
+    $missing = @($files | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    $missing += @($tools | Where-Object { -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue) })
+    if ($missing.Count) { throw "Restore required files or tools: $($missing -join ', ')" }
+    Write-Output '[OK] Required files and commands present'
+    if ($receipt) {
+        $installed = Test-Path -LiteralPath $receipt -PathType Leaf
+        if ($Item.Template -eq 'python-service') {
+            $mode = Join-Path $venv '.service-mode'
+            $installed = $installed -and (Test-Path -LiteralPath $mode -PathType Leaf) -and
+                ((Get-Content -LiteralPath $mode -Encoding UTF8 -Raw).Trim() -eq 'http')
+        }
+        if ($installed) {
+            Write-Output '[OK] Local dependency directory detected'
+        } else {
+            Write-Output "[WARN] Dependencies missing. Run .\scripts\install.ps1 -Services $role"
+        }
+        Write-Output '[NOT CHECKED] Tool versions and dependency consistency are validated by the native scripts.'
+    } else {
+        if (Test-Path -LiteralPath 'windows/check-toolchain.ps1') {
+            try { Test-JavaTools }
+            catch { throw 'Java toolchain check failed. Verify JAVA_HOME and run windows/check-toolchain.ps1.' }
+        } else { Write-Output '[NOT CHECKED] Java toolchain versions' }
+        Write-Output "[NOT CHECKED] Maven dependencies. For first use run .\scripts\install.ps1 -Services $role"
+    }
+}
+
+function Get-ServiceHealth($Item) {
+    if (Test-Path -LiteralPath 'windows/status.ps1' -PathType Leaf) {
+        # Bound the optional native probe independently of the HTTP timeout.
+        $probe = [PowerShell]::Create()
+        try {
+            $null = $probe.AddScript('param($dir) Set-Location -LiteralPath $dir; & .\windows\status.ps1').AddArgument($PWD.Path)
+            $task = $probe.BeginInvoke()
+            if ($task.AsyncWaitHandle.WaitOne(3000)) {
+                $state = $probe.EndInvoke($task)
+                if (-not $probe.HadErrors -and $state -contains 'Stopped') { return 'Stopped' }
+            } else { $probe.Stop() }
+        } finally { $probe.Dispose() }
+    }
+    $request = [Net.WebRequest]::Create("http://127.0.0.1:$($Item.Port)$($Item.Health)")
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 2000
+    $response = $null
+    try {
+        $response = $request.GetResponse()
+        if ([int]$response.StatusCode -in (200..299)) { return 'Accessible (HTTP only)' }
+        return 'Not ready'
+    } catch [Net.WebException] {
+        $response = $_.Exception.Response
+        if ($response) { return 'Not ready' }
+        return 'Unknown'
+    } finally {
+        if ($response) { $response.Close() }
+    }
+}
+
+$completed = @()
+$failed = @()
+foreach ($item in $selected) {
+    $role = $item.Role
+    $directory = Join-Path $projectRoot $item.Dir
+    Write-Output "[$role] $Action"
+    try {
+        Push-Location -LiteralPath $directory
+        try {
+            switch ($Action) {
+                'check' { Test-Component $item }
+                'status' { Write-Output "$role $($item.Port) $(Get-ServiceHealth $item)" }
+                'start' { & .\windows\start.ps1 -Environment $Environment; if (-not $?) { throw 'Native start failed.' } }
+                'stop' { & .\windows\stop.ps1; if (-not $?) { throw 'Native stop failed.' } }
+                'install' {
+                    if ($role -eq 'frontend' -and 'agent' -in $components.Role) {
+                        & node.exe (Join-Path $PSScriptRoot 'sync-agent-lock.cjs')
+                        if ($LASTEXITCODE -ne 0) { throw 'Frontend lock synchronization failed.' }
+                    }
+                    $options = @{}
+                    if ($item.Template -eq 'python-service') { $options.Mode = 'http' }
+                    & .\windows\install.ps1 @options
+                    if (-not $?) { throw 'Native install failed.' }
+                }
+            }
+        } finally { Pop-Location }
+        $completed += $role
+    } catch {
+        if ($Action -eq 'status') {
+            Write-Output "$role $($item.Port) Unknown"
+        } elseif ($Action -eq 'check') {
+            Write-Output "[FAIL] $role - $($_.Exception.Message)"
+            $failed += $role
+        } else {
+            $pending = @($selected.Role | Where-Object { $_ -ne $role -and $_ -notin $completed })
+            Write-Output "[FAIL] $Action failed: $role"
+            Write-Output "Completed: $($completed -join ', ')"
+            Write-Output "Remaining: $($pending -join ', ')"
+            Write-Output "Fix the cause and retry with -Services $role."
+            if ($Action -eq 'start' -and $completed.Count) {
+                Write-Output "To stop completed services run .\scripts\dev.ps1 stop -Services $($completed -join ',')"
+            }
+            throw
+        }
+    }
+}
+if ($failed.Count) { throw "Check failed: $($failed -join ', ')" }

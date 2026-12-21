@@ -123,6 +123,7 @@ def main(argv=None):
             report = assembly.create(root, manifest, configs, no_commit)
             report.show()
             print(f"INFO 已创建 {root}")
+            print(f"INFO {root_assets.LOCAL_HINT}")
             print(f"INFO {root_assets.SKILL_HINT}")
         else:
             ports = parse_ports(args.port)

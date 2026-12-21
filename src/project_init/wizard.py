@@ -122,7 +122,7 @@ def confirm(target, base, manifest):
             print("  +", EXTRAS[key][0])
     if manifest["wiring"]["agent"]:
         print("  + AI 聊天页面")
-    print("\n同时生成项目开发规范、部署配置、启停脚本和项目状态文档。")
+    print("\n同时生成开发规范、环境检查、依赖安装、启停与状态查询脚本和部署配置。")
     origin = "Git 仓库" if manifest["sources"]["mode"] == "git" else "本地目录"
     print(f"模板来源    {origin}")
     print("确认后将获取模板，并在本地初始化 Git 仓库。")
@@ -194,7 +194,7 @@ def run():
             print(f"已生成的项目文件保留在 {target}，请先检查该目录。")
         return 1
     print(f"\n项目初始化成功！\n项目位置    {target}")
-    print("请先阅读 README.md，再按 docs/STATUS.md 完成配置。")
+    print(root_assets.LOCAL_HINT)
     print(root_assets.SKILL_HINT)
     for warning in report.warnings:
         if warning.startswith("Git "):

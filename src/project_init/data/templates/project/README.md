@@ -8,16 +8,19 @@
 
 ## 本地开发
 
-1. 先看[集成待办](docs/STATUS.md)和[开发文档](docs/README.md)，按组件说明准备工具链、配置和外部依赖。项目生成时尚未安装依赖或启动服务。
-2. 在各组件目录使用 `.\windows\install.ps1` 或 `bash install.sh` 安装依赖。若集成待办要求先更新依赖锁，请先完成该项。
-3. 回到项目根目录，按下表启动或停止服务。
+打开项目根目录，按下表检查本机环境。按[集成待办](docs/STATUS.md)和[组件指南](docs/README.md)准备工具链、配置和外部依赖。首次运行或依赖变化时执行安装，Windows 和 Linux 各自安装。
 
 | 操作 | Windows PowerShell | Linux / WSL |
 | --- | --- | --- |
+| 检查本机环境 | `.\scripts\check.ps1` | `bash scripts/check.sh` |
+| 安装依赖 | `.\scripts\install.ps1` | `bash scripts/install.sh` |
 | 启动 | `.\scripts\dev.ps1 start local` | `bash scripts/dev.sh start local` |
+| 查看状态 | `.\scripts\dev.ps1 status` | `bash scripts/dev.sh status` |
 | 停止 | `.\scripts\dev.ps1 stop` | `bash scripts/dev.sh stop` |
 
-启动时可将 `local` 替换为 `test`。停止时脚本会按启动顺序的逆序调用各组件的原生入口。
+默认操作全部组件。仅操作指定组件时，在任一命令末尾追加 `-Services {subset}`（PowerShell）或 `--services {subset}`（Bash）。角色名见上表。启动时可将 `local` 替换为 `test`，停止时按启动顺序的逆序调用各组件的原生入口。
+
+检查中 `WARN` 表示待准备，`NOT CHECKED` 表示仍需按组件指南核对。启动中断后查看已完成项，按需停止或重试。状态查询中 `Accessible` 表示本机入口可访问，`Not ready` 表示尚未就绪，`Stopped` 表示组件确认已停止，`Unknown` 表示无法确认。HTTP 响应不能证明进程归属或业务可用。
 {entry}
 ## 修改与验证
 

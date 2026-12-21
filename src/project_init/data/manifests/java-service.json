@@ -1,5 +1,6 @@
 {
   "id": "java-service",
+  "runtime": {"health_path": "/health"},
   "source_repo": "app",
   "source_subdir": "java-service-template",
   "include": [

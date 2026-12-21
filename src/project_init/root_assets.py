@@ -2,10 +2,11 @@
 from pathlib import Path
 
 from .common import ENVIRONMENTS, contract, read_text, resource, write_text
+from .plan import START_ORDER, runtime_records
 
 
-# Dependencies first. This order also keeps new and add output identical.
-START_ORDER = ("mcp", "algorithm", "backend", "agent", "frontend")
+LOCAL_HINT = ("请先阅读 README.md 和 docs/STATUS.md，在项目根目录运行 "
+              ".\\scripts\\check.ps1 或 bash scripts/check.sh 检查本地环境。")
 SKILL_HINT = ("如需使用工程技能，请在 Codex 中打开新项目根目录，"
               "首次使用前运行一次 $setup-matt-pocock-skills 并确认配置（可选）。")
 
@@ -39,16 +40,30 @@ def _git_files(root: Path, components: dict) -> None:
     _merge(root / ".gitattributes", _template("project/gitattributes"))
 
 
-def _status(components: dict, base: str) -> str:
+def _status(components: dict, base: str, legacy: bool) -> str:
     tasks = []
+    if not legacy:
+        backend = components.get("backend", {}).get("template")
+        if backend == "java-react":
+            tasks.append("准备 PostgreSQL 和所选缓存（默认 Redis）。请由 DBA 按 "
+                         "[数据库说明](../backend/docs/database/README.md) 初始化新库。"
+                         "本机连接和令牌覆盖放在 `backend/.env.local.local`。")
+        elif backend == "python-react":
+            tasks.append("按[后端指南](../backend/docs/guide.md)配置数据库和认证，由 DBA 准备所需表结构。")
     if "frontend" in components and "agent" in components:
         tasks.extend([
-            "在 `frontend/` 执行一次 `npm install`，同步并提交含 `react-markdown` 的 `package-lock.json`。",
+            ("在 `frontend/` 执行一次 `npm install`，同步并提交含 `react-markdown` 的 `package-lock.json`。"
+             if legacy else "首次运行 `.\\scripts\\install.ps1 -Services frontend` 或 "
+             "`bash scripts/install.sh --services frontend` 后，审阅并提交 `frontend/package-lock.json` 的 "
+             "`react-markdown` 依赖变更。"),
             "正式认证接入后补齐跨标签页登录态变更通知，并验证聊天身份重置。",
             "若生产构建触发 `check-bundle-budget.mjs` 告警，检查分包并评估体积预算。",
         ])
     if "agent" in components:
         directory = components["agent"]["dir"]
+        if not legacy:
+            tasks.append("在 Agent 私有配置中核对 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。"
+                         "模型地址应指向模型服务，避免沿用与前端冲突的示例端口。")
         tasks.append(f"在 `{directory}` 将 `.env.example` 复制为私有 `.env.local`，配置模型。"
                      "测试和生产环境须为 Agent 接入正式认证与 `AccessPolicy`。")
         if "mcp" in components:
@@ -105,7 +120,9 @@ def _navigation(components: dict, standards: list[str]) -> tuple[str, str, str]:
     return "\n".join(rules), "\n".join(constraints), "# 项目文档\n\n" + "".join(f"- {x}\n" for x in links)
 
 
-def _documents(root: Path, project: dict, components: dict, standards: list[str]) -> None:
+def _documents(root: Path, manifest: dict, components: dict) -> None:
+    project = manifest["project"]
+    legacy = "initializer" not in manifest
     rows = "\n".join(
         f"| {role} | `{item['dir']}` | {item['ports']['http']} |"
         for role, item in components.items()
@@ -118,12 +135,14 @@ def _documents(root: Path, project: dict, components: dict, standards: list[str]
         if "agent" in components:
             entry += f"登录后可打开[聊天页面]({url}chat/)。"
         entry += "\n"
-    rules, constraints, index = _navigation(components, standards)
-    _merge(root / "README.md", _template("project/README.md").format(components=rows, entry=entry, **project))
+    rules, constraints, index = _navigation(components, manifest["standards"])
+    template = "legacy/README.md" if legacy else "project/README.md"
+    subset = "backend,frontend" if "frontend" in components else next(iter(components))
+    _merge(root / "README.md", _template(template).format(components=rows, entry=entry, subset=subset, **project))
     _merge(root / "AGENTS.md", _template("project/AGENTS.md").format(
         name=project["name"], rules=rules, constraints=constraints))
     _merge(root / "docs/README.md", index)
-    _merge(root / "docs/STATUS.md", _status(components, project["public_path"]))
+    _merge(root / "docs/STATUS.md", _status(components, project["public_path"], legacy))
 
 
 def _compose(components: dict, environment: str) -> str:
@@ -178,15 +197,40 @@ def _nginx(components: dict, base: str) -> str:
     return _template("deploy/nginx.conf").replace("@BASE@", base).replace("@PROXIES@", "\n".join(blocks))
 
 
+def component_lines(manifest: dict, extension: str) -> list[str]:
+    lines = []
+    for role, directory, template, port, health in runtime_records(manifest):
+        if extension == "sh":
+            lines.append(f"register '{role}' '{directory}' '{template}' '{port}' '{health}'")
+        else:
+            lines.append(f"[pscustomobject]@{{Role='{role}'; Dir='{directory}'; Template='{template}'; "
+                         f"Port={port}; Health='{health}'}}")
+    return lines
+
+
+def _scripts(root: Path, manifest: dict, components: dict) -> None:
+    if "initializer" not in manifest:
+        for script, separator in (("dev.ps1", ", "), ("dev.sh", " ")):
+            directories = separator.join(f"'{item['dir']}'" for item in components.values())
+            write_text(root / script, _template(f"legacy/{script}").replace("@SERVICES@", directories))
+        return
+    for extension, separator in (("ps1", ",\n"), ("sh", "\n")):
+        records = separator.join(component_lines(manifest, extension))
+        for action in ("check", "install", "dev"):
+            name = f"{action}.{extension}"
+            text = _template(f"scripts/{name}").replace("@COMPONENTS@", records)
+            write_text(root / name, text)
+    if manifest["wiring"]["agent"]:
+        write_text(root / "sync-agent-lock.cjs", _template("scripts/sync-agent-lock.cjs"))
+
+
 def render(root: Path, manifest: dict) -> None:
     project = manifest["project"]
     items = manifest["components"]
     components = {role: items[role] for role in START_ORDER if role in items}
     _git_files(root, components)
-    _documents(root, project, components, manifest["standards"])
-    for script, separator in (("dev.ps1", ", "), ("dev.sh", " ")):
-        directories = separator.join(f"'{item['dir']}'" for item in components.values())
-        write_text(root / "scripts" / script, _template(f"scripts/{script}").replace("@SERVICES@", directories))
+    _documents(root, manifest, components)
+    _scripts(root / "scripts", manifest, components)
     write_text(root / "deploy/compose.yaml", _compose(components, "production"))
     write_text(root / "deploy/compose.dev.yaml", _compose(components, "local"))
     if "frontend" in components:

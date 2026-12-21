@@ -17,7 +17,9 @@ def package(output=OUTPUT):
                         "src/project_init/data/sources.default.json", "src/project_init/data/manifests/*.json",
                         "src/project_init/data/templates/deploy/*.yaml", "src/project_init/data/templates/deploy/nginx.conf",
                         "src/project_init/data/templates/frontend/AgentRoute.tsx",
-                        "src/project_init/data/templates/scripts/dev.ps1", "src/project_init/data/templates/scripts/dev.sh",
+                        "src/project_init/data/templates/scripts/*.ps1", "src/project_init/data/templates/scripts/*.sh",
+                        "src/project_init/data/templates/scripts/sync-agent-lock.cjs",
+                        "src/project_init/data/templates/legacy/*",
                         "src/project_init/data/templates/mcp/*.md", "src/project_init/data/templates/project/*.md",
                         "src/project_init/data/templates/project/gitignore",
                         "src/project_init/data/templates/project/gitattributes"):

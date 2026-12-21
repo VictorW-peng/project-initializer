@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from .common import ENVIRONMENTS, read_json, read_text, resource, set_env, write_json, write_text
+from .plan import AGENT_LOCK
 
 BRIDGE = "src/modules/AgentRoute.tsx"
 ROUTES = "src/app/routes/app-routes.tsx"
@@ -88,7 +89,9 @@ def wire(root: Path, manifest: dict) -> None:
     if not isinstance(deps, dict):
         raise ValueError("frontend/package.json 的 dependencies 必须是对象")
     if "react-markdown" not in deps:
-        deps["react-markdown"] = "10.1.0"
+        deps["react-markdown"] = AGENT_LOCK["version"]
+        if "initializer" in manifest:
+            manifest["wiring"]["agent_lock"] = AGENT_LOCK.copy()
         write_json(package_path, package)
     for name, text in edits.items():
         write_text(frontend / name, text)
@@ -160,5 +163,12 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
         locked = packages[""]["dependencies"]["react-markdown"]
     except (TypeError, KeyError):
         locked = None
-    if locked != deps["react-markdown"] or "node_modules/react-markdown" not in packages:
-        warnings.append("frontend/package-lock.json 尚未同步 react-markdown，请在 frontend/ 执行 npm install")
+    resolved = packages.get("node_modules/react-markdown", {}).get("version")
+    if locked != deps["react-markdown"] or not resolved or (locked == AGENT_LOCK["version"] and resolved != locked):
+        if "initializer" not in manifest:
+            action = "请在 frontend/ 执行 npm install"
+        elif manifest["wiring"].get("agent_lock") and deps["react-markdown"] == AGENT_LOCK["version"]:
+            action = "请在项目根运行 .\\scripts\\install.ps1 -Services frontend 或 bash scripts/install.sh --services frontend"
+        else:
+            action = "该依赖由项目维护，请先核对 package.json 和锁文件"
+        warnings.append(f"frontend/package-lock.json 尚未同步 react-markdown，{action}")

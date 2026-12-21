@@ -2,13 +2,16 @@
 from pathlib import Path
 import re
 
+from . import __version__
 from .common import contract
 from .source import public_url, required
 
 BASES = ("java-react", "python-react", "java-service", "python-service", "none")
 CAPABILITIES = ("agent", "algorithm", "mcp")
 DEFAULT_PORTS = {"frontend": 8001, "agent": 15002, "algorithm": 18080, "mcp": 18082}
+START_ORDER = ("mcp", "algorithm", "backend", "agent", "frontend")
 MANIFEST = "project-manifest.json"
+AGENT_LOCK = {"dependency": "react-markdown", "version": "10.1.0"}
 ID = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 
@@ -77,11 +80,30 @@ def project_plan(target: Path, name: str, base: str, capabilities=(), project_id
         components["agent"]["frontend_dir"] = "frontend/src/modules/agent"
     return {
         "schema_version": 1,
+        "initializer": {"created_version": __version__, "current_version": __version__},
         "project": {"id": project_id, "name": name.strip(), "version": version,
                     "layout": layout, "public_path": path},
         "sources": {"mode": source_mode, "repos": {}},
         "components": components, "standards": sorted(standards), "wiring": {"agent": wired},
     }
+
+
+def runtime_records(manifest: dict):
+    """Only validated constants, role names, paths and integer ports enter shell templates."""
+    for role in START_ORDER:
+        if role not in manifest["components"]:
+            continue
+        part = manifest["components"][role]
+        template = part["template"]
+        runtime = contract(template)["runtime"]
+        if template.endswith("-react"):
+            runtime = runtime[role]
+        health = runtime["health_path"]
+        if role == "frontend":
+            health = manifest["project"]["public_path"].rstrip("/") + health
+        if not re.fullmatch(r"/[A-Za-z0-9_/-]*", health):
+            raise ValueError(f"{role} 健康检查路径非法")
+        yield role, part["dir"], template, part["ports"]["http"], health
 
 
 def replan(old: dict, extra=None, port=None) -> dict:
@@ -97,9 +119,22 @@ def replan(old: dict, extra=None, port=None) -> dict:
         caps.append(extra)
         if port is not None:
             ports[extra] = port
-    return project_plan(Path("."), p["name"], base, caps, p["id"], p["version"], p["layout"],
+    plan = project_plan(Path("."), p["name"], base, caps, p["id"], p["version"], p["layout"],
                         p["public_path"] if "frontend" in parts else None, ports,
                         old["sources"]["mode"])
+    # Replanning an existing project must never upgrade its generated assets.
+    if "initializer" not in old:
+        del plan["initializer"]
+    else:
+        info = old["initializer"]
+        if not isinstance(info, dict) or info.get("current_version") != __version__:
+            raise ValueError("不支持的 initializer.current_version")
+        if not re.fullmatch(VERSION, info.get("created_version", "")):
+            raise ValueError("无效的 initializer.created_version")
+        plan["initializer"] = info.copy()
+        if old["wiring"].get("agent") and "agent_lock" in old["wiring"]:
+            plan["wiring"]["agent_lock"] = AGENT_LOCK.copy()
+    return plan
 
 
 def validate_manifest(m: dict) -> None:

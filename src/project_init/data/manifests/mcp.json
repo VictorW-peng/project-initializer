@@ -1,5 +1,6 @@
 {
   "id": "mcp",
+  "runtime": {"health_path": "/health/readiness"},
   "source_repo": "mcp",
   "source_subdir": ".",
   "include": [
