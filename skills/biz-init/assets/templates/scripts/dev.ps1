@@ -59,7 +59,8 @@ function Test-LocalSettings($Keys, $Files) {
 
 function Test-Component($Item) {
     $role = $Item.Role
-    $files = @('windows/install.ps1', 'windows/start.ps1', 'windows/stop.ps1')
+    $unified = Test-Path -LiteralPath 'service.ps1' -PathType Leaf
+    $files = if ($unified) { @('service.ps1') } else { @('windows/install.ps1', 'windows/start.ps1', 'windows/stop.ps1') }
     if ($role -eq 'agent') {
         $files += '.env.example'
         Test-LocalSettings @('OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL') '.env.local'
@@ -83,7 +84,7 @@ function Test-Component($Item) {
     } else {
         $files += 'pyproject.toml', 'uv.lock'
         $tools = @('uv.exe')
-        $venv = '.venv-windows'
+        $venv = if ($unified) { '.venv' } else { '.venv-windows' }
         if ($Item.Template -eq 'python-service' -and $env:SERVICE_VENV) { $venv = $env:SERVICE_VENV }
         $receipt = Join-Path $venv 'Scripts/python.exe'
         if (-not (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -118,15 +119,22 @@ function Test-Component($Item) {
 }
 
 function Get-ServiceHealth($Item) {
-    if (Test-Path -LiteralPath 'windows/status.ps1' -PathType Leaf) {
+    $unified = Test-Path -LiteralPath 'service.ps1' -PathType Leaf
+    if ($unified -or (Test-Path -LiteralPath 'windows/status.ps1' -PathType Leaf)) {
         # Bound the optional native probe independently of the HTTP timeout.
         $probe = [PowerShell]::Create()
         try {
-            $null = $probe.AddScript('param($dir) Set-Location -LiteralPath $dir; & .\windows\status.ps1').AddArgument($PWD.Path)
+            if ($unified) {
+                $null = $probe.AddScript('param($dir) Set-Location -LiteralPath $dir; $out = & .\service.ps1 status; [pscustomobject]@{ Code = $LASTEXITCODE; Out = $out }').AddArgument($PWD.Path)
+            } else {
+                $null = $probe.AddScript('param($dir) Set-Location -LiteralPath $dir; $out = & .\windows\status.ps1; [pscustomobject]@{ Code = $LASTEXITCODE; Out = $out }').AddArgument($PWD.Path)
+            }
             $task = $probe.BeginInvoke()
             if ($task.AsyncWaitHandle.WaitOne(3000)) {
-                $state = $probe.EndInvoke($task)
-                if (-not $probe.HadErrors -and $state -contains 'Stopped') { return 'Stopped' }
+                $res = $probe.EndInvoke($task) | Select-Object -Last 1
+                if ($res -and (($unified -and $res.Code -eq 3) -or (-not $probe.HadErrors -and $res.Out -contains 'Stopped'))) {
+                    return 'Stopped'
+                }
             } else { $probe.Stop() }
         } finally { $probe.Dispose() }
     }
@@ -157,20 +165,32 @@ foreach ($item in $selected) {
     try {
         Push-Location -LiteralPath $directory
         try {
+            $unified = Test-Path -LiteralPath 'service.ps1' -PathType Leaf
+            $global:LASTEXITCODE = 0
             switch ($Action) {
                 'check' { Test-Component $item }
                 'status' { Write-Output "$role $($item.Port) $(Get-ServiceHealth $item)" }
-                'start' { & .\windows\start.ps1 -Environment $Environment; if (-not $?) { throw 'Native start failed.' } }
-                'stop' { & .\windows\stop.ps1; if (-not $?) { throw 'Native stop failed.' } }
+                'start' {
+                    if ($unified) { & .\service.ps1 start $Environment } else { & .\windows\start.ps1 -Environment $Environment }
+                    if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw 'Native start failed.' }
+                }
+                'stop' {
+                    if ($unified) { & .\service.ps1 stop } else { & .\windows\stop.ps1 }
+                    if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw 'Native stop failed.' }
+                }
                 'install' {
                     if ($role -eq 'frontend' -and 'agent' -in $components.Role) {
                         & node.exe (Join-Path $PSScriptRoot 'sync-agent-lock.cjs')
                         if ($LASTEXITCODE -ne 0) { throw 'Frontend lock synchronization failed.' }
                     }
-                    $options = @{}
-                    if ($item.Template -eq 'python-service') { $options.Mode = 'http' }
-                    & .\windows\install.ps1 @options
-                    if (-not $?) { throw 'Native install failed.' }
+                    if ($unified) {
+                        & .\service.ps1 install
+                    } else {
+                        $options = @{}
+                        if ($item.Template -eq 'python-service') { $options.Mode = 'http' }
+                        & .\windows\install.ps1 @options
+                    }
+                    if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw 'Native install failed.' }
                 }
             }
         } finally { Pop-Location }

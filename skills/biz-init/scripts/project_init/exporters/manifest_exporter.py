@@ -141,8 +141,10 @@ def _java_service(dest: Path, name: str, version: str) -> None:
         "<finalName>java-service-template</finalName>": f"<finalName>{name}</finalName>",
     })
     _edit(dest / "src/main/resources/application.yml", {"name: java-service-template": f"name: {name}"})
-    for script in ("build.sh", "start.sh", "restart.sh", "windows/project.ps1"):
-        _edit(dest / script, {"target/java-service-template.jar": f"target/{name}.jar"})
+    for script in ("build.sh", "start.sh", "restart.sh", "windows/project.ps1",
+                   "scripts/linux/project.sh", "scripts/windows/project.ps1"):
+        if (dest / script).is_file():
+            _edit(dest / script, {"target/java-service-template.jar": f"target/{name}.jar"})
 
 
 def _python_package(dest: Path, old: str, name: str, version: str) -> None:
@@ -198,13 +200,16 @@ def export_base(root: Path, source: Path, manifest: dict, role: str) -> None:
     template = spec["id"]
     web = template.endswith("-react")
     dest = root / component["dir"]
-    copy_tree(source / spec["source_subdir"], root if web else dest, spec["include"])
+    copy_tree(
+        source / spec["source_subdir"], root if web else dest,
+        spec.get("include"), exclude=tuple(spec.get("exclude", ())),
+    )
 
     port = component["ports"]["http"]
     env = {spec["port_key"]: port}
     name = f"{project['id']}-{role}"
     version = project["version"]
-    files = ["windows/project.ps1", "start.sh"]
+    files = ["windows/project.ps1", "start.sh", "scripts/linux/project.sh", "scripts/windows/project.ps1"]
     if web:
         frontend = manifest["components"]["frontend"]
         web_docs(root, template, project["id"])
@@ -220,7 +225,8 @@ def export_base(root: Path, source: Path, manifest: dict, role: str) -> None:
         "python-service": "src/service_app/config.py",
     }[template])
     for file in files:
-        _ports(dest / file, {spec["original_port"]: port})
+        if (dest / file).is_file():
+            _ports(dest / file, {spec["original_port"]: port})
 
     if template == "java-react":
         _java_web(dest, name, version)

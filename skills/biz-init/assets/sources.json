@@ -1,4 +1,5 @@
 {
+  "source_mode": "git",
   "app": {
     "url": "https://github.com/percy-source/app-service-platform.git",
     "ref": "main",

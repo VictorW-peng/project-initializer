@@ -1,5 +1,8 @@
 # `project-initializer` 设计与版本规划
 
+> [!NOTE]
+> **架构演进说明**：自重构为纯 Agent Skills 套件后，本仓已取消 Windows 双击向导（`start.bat`、`wizard.py`）和 `pip install` 包装（`pyproject.toml`），在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本）。导出全面采用黑名单排除并自动兼容统一脚本（`service.sh`/`service.ps1`）与传统脚本。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的核心设计与历史背景。
+
 初始化器从本地目录或 Git 分支装配项目，保持上游仓库不变。业务仓交付后应能独立开发、构建和部署，无需保留初始化工具或上游检出目录。
 
 | 初始化工具版本 | 状态 | 范围 | 章节 |
@@ -533,3 +536,21 @@ deploy/
 | v0.2.0 业务仓补齐 Docker 能力 | 已开展业务开发，含自定义代理和已有部署文件 | 重复生成候选结果一致，保留业务改动及本地运行方式。两份编排分别通过配置检查，源码镜像构建成功、外部镜像可用，在测试环境用部署目录脱离源码启动并核对健康和适用路由。验证通过只更新当前工程版本，失败或未验证不提升版本 |
 
 各批次分别记录静态检查、真实构建和实际运行结果。未接入的角色明确标为仅支持外部镜像。缺少实际运行环境时记录未验证项，不能以生成文件或编排解析成功代替整套部署验收。
+
+---
+
+## 13. 纯 Skill 形态与通用模板升级底座
+
+### 13.1 目录与调用形态
+- **独立 `biz-*` Skills 套件**：`skills/` 下拆分为 `biz-init`（对话式建项，带选项中文介绍与序号确认表，承载共享底座 `scripts/cli.py`、`scripts/project_init/`、`assets/`）、`biz-add`、`biz-upgrade`、`biz-doctor`（后三者通过 `../biz-init/scripts/cli.py` 复用同一套确定性引擎）；仓库根目录保留 `skills/`、`docs/`、`tests/`、`.scratch/`、`README.md`、`AGENTS.md`。
+- **零安装分发**：用户将 `skills/biz-*` 四个目录并列复制或软链到 Coding Agent 全局 skills 目录即可使用。模板源配置按 `--sources` > `PROJECT_INIT_SOURCES` > `~/.project-initializer/sources.json` > `skills/biz-init/assets/sources.json` 合并。
+- **解耦模板文件名与脚本布局**：独立服务与 Agent 清单改用黑名单排除（`exclude` + `common.blocked`），不再写死顶层脚本白名单；`doctor.py` 与 `dev.{ps1,sh}` 自动兼容 `service.sh`/`service.ps1` 统一入口与传统 `{start,stop,install}.sh` + `windows/*.ps1` 布局。
+- **移除双击向导**：日常创建改为对话式流程（感知空/非空工作目录 → 采集需求 → `--dry-run` 预览确认 → 执行创建），移除 `start.bat`、`wizard.py`、`package_windows.py`、`docs/quickstart.txt`、`project-init.py` 和 `pyproject.toml`。
+
+### 13.2 通用模板升级原语（不绑定模板内部功能）
+- **职责划分**：Python 底座只做确定性取源、三方哈希扫描（`template-diff` 输出精简 JSON）和无冲突框架文件安全同步（`template-sync`，写入前重算哈希、支持 `--dry-run` 与失败回滚）；语义评估、依赖/环境/迁移合并与业务适配全部交由 Coding Agent 在 `references/upgrade.md` 的护栏下完成。
+- **解耦机制**：
+  1. 扫描采用通用黑名单（`common.blocked`），不依赖手写 `include` 白名单；
+  2. 分区规则采用 `skills/biz-init/assets/manifests/*.json` 的可选 `upgrade` 默认值，并支持叠加读取上游模板 `template.json` 中的可选 `upgrade` 声明；
+  3. 外层入口脚本增删、新增迁移目录文件、前端模块变更均以非阻断 `warnings` 提示，不卡死方案生成。
+- **改造文档落点与元数据更新**：评估阶段只读业务仓源码，改造方案默认写入 `<业务仓>/docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 仓可指定 `.scratch/...`）；施工阶段必须在独立 Git 分支执行，仅在全部适用验证通过且为整版推进模式时更新 `project-manifest.json` 的来源 commit。

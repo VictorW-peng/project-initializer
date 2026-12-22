@@ -24,6 +24,13 @@ class Report:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
+    def to_dict(self):
+        return {
+            "ok": not self.errors,
+            "errors": list(self.errors),
+            "warnings": list(self.warnings),
+        }
+
     def show(self):
         for kind, messages in (("ERROR", self.errors), ("WARNING", self.warnings)):
             for message in messages:
@@ -92,9 +99,14 @@ def inspect_component(root, role, part, m, visible, report):
     if not dst.is_dir():
         errors.append(f"缺少组件目录 {directory}")
         return
-    entries = ["AGENTS.md", "start.sh", "stop.sh", "windows/start.ps1", "windows/stop.ps1"]
-    if "initializer" in m:
-        entries += ["install.sh", "windows/install.ps1"]
+    entries = ["AGENTS.md"]
+    has_unified = (dst / "service.sh").is_file() or (dst / "service.ps1").is_file()
+    if has_unified:
+        entries += ["service.sh", "service.ps1"]
+    else:
+        entries += ["start.sh", "stop.sh", "windows/start.ps1", "windows/stop.ps1"]
+        if "initializer" in m:
+            entries += ["install.sh", "windows/install.ps1"]
     if role == "frontend":
         entries.extend(["package.json", "package-lock.json", "vite.config.ts", "src/app/App.tsx"])
         key = "FRONTEND_PORT"

@@ -7,7 +7,8 @@ import shutil
 import stat
 
 PACKAGE = Path(__file__).resolve().parent
-DATA = PACKAGE / "data"
+SKILL_ROOT = PACKAGE.parents[1]
+DATA = SKILL_ROOT / "assets"
 ENVIRONMENTS = ("local", "test", "production")
 BLOCKED = {
     ".git", ".scratch", "node_modules", ".venv", ".venv-windows", "target", "dist",

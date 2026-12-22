@@ -12,8 +12,10 @@ from zipfile import ZipFile
 from .common import PACKAGE, blocked, check_path, contract, read_json, resource
 
 
-# Only the source distribution has a tool root. Never search the caller's cwd or site-packages.
-SETTINGS = PACKAGE.parents[1] / "sources.json" if PACKAGE.parent.name == "src" else None
+# Sources override priority: --sources > PROJECT_INIT_SOURCES > ~/.project-initializer/sources.json > assets/sources.json.
+DEFAULT_SOURCES = resource("sources.json")
+USER_SOURCES = None
+ENV_SOURCES = "PROJECT_INIT_SOURCES"
 
 
 def git(cwd, *args, binary=False, **kwargs):
@@ -28,7 +30,7 @@ def git(cwd, *args, binary=False, **kwargs):
 
 def _merge_sources(configs, file):
     settings = read_json(file)
-    mode = settings.pop("source_mode", "git")
+    mode = settings.pop("source_mode", None)
     repos = settings.get("repos", settings)
     if not isinstance(repos, dict) or repos.keys() - {"app", "agent", "mcp"}:
         raise ValueError(f"{file.name} 仅支持 source_mode、app、agent、mcp")
@@ -44,10 +46,29 @@ def _merge_sources(configs, file):
     return mode
 
 
+def _user_sources_path() -> Path | None:
+    if USER_SOURCES is not None:
+        return USER_SOURCES
+    try:
+        return Path.home() / ".project-initializer" / "sources.json"
+    except RuntimeError:
+        return None
+
+
 def source_settings():
     configs = {}
-    _merge_sources(configs, resource("sources.default.json"))
-    mode = _merge_sources(configs, SETTINGS) if SETTINGS and SETTINGS.exists() else "git"
+    mode = _merge_sources(configs, DEFAULT_SOURCES) or "git"
+    user_path = _user_sources_path()
+    if user_path is not None and user_path.is_file():
+        mode = _merge_sources(configs, user_path) or mode
+    env_path = os.environ.get(ENV_SOURCES, "").strip()
+    if env_path:
+        path = Path(env_path).expanduser()
+        if not path.is_file():
+            raise ValueError(f"{ENV_SOURCES} 指向的配置文件不存在 {path}")
+        mode = _merge_sources(configs, path) or mode
+    if mode not in ("git", "local"):
+        raise ValueError('source_mode 仅支持 "git" 或 "local"')
     return mode, configs
 
 
@@ -79,7 +100,7 @@ def required(manifest, roles):
     return sorted(keys)
 
 
-def snapshot(repo: Path, revision: str, dest: Path, paths: list[str]):
+def snapshot(repo: Path, revision: str, dest: Path, paths: list[str], *, agent: bool = False):
     """Read committed files only, even if tracked environment files are dirty."""
     contents = git(repo, "archive", "--format=zip", revision, "--", *paths, binary=True)
     with ZipFile(BytesIO(contents)) as archive:
@@ -87,7 +108,7 @@ def snapshot(repo: Path, revision: str, dest: Path, paths: list[str]):
             rel = PurePosixPath(item.filename)
             if rel.is_absolute() or ".." in rel.parts or re.search(r"[:\\]", item.filename):
                 raise ValueError(f"模板路径非法 {rel}")
-            if item.is_dir() or any(blocked(name) for name in rel.parts):
+            if item.is_dir() or any(blocked(name, agent) for name in rel.parts):
                 continue
             if stat.S_ISLNK(item.external_attr >> 16):
                 raise ValueError(f"模板包含符号链接 {rel}")
@@ -97,6 +118,73 @@ def snapshot(repo: Path, revision: str, dest: Path, paths: list[str]):
                 output.write(archive.read(item))
             if os.name != "nt" and (item.external_attr >> 16) & 0o111:
                 path.chmod(0o755)
+
+
+def _check_revision(rev: str, label: str) -> str:
+    if not isinstance(rev, str) or not rev or not rev.isprintable() or re.search(r"\s", rev) or rev.startswith("-"):
+        raise ValueError(f"无效的 {label} 版本标识 {rev!r}")
+    return rev
+
+
+def _resolve_git_revisions(repo: Path, url: str, revisions: dict[str, str]) -> dict[str, str]:
+    repo.mkdir(parents=True, exist_ok=True)
+    git(repo, "init", "-q")
+    git(repo, "remote", "add", "origin", url)
+    shas: dict[str, str] = {}
+    fetched_full = False
+    for label, rev in revisions.items():
+        if not fetched_full:
+            try:
+                git(repo, "fetch", "--quiet", "--depth", "1", "origin", rev)
+            except ValueError:
+                git(repo, "fetch", "--quiet", "origin")
+                fetched_full = True
+            else:
+                sha = git(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+                git(repo, "update-ref", f"refs/project-init/{label}", sha)
+                shas[label] = sha
+                continue
+        for candidate in (f"refs/remotes/origin/{rev}^{{commit}}", f"{rev}^{{commit}}"):
+            try:
+                shas[label] = git(repo, "rev-parse", "--verify", candidate)
+                break
+            except ValueError:
+                continue
+        else:
+            raise ValueError(f"无法在远端仓库解析 {label} 版本 {rev!r}")
+    return shas
+
+
+def resolve_revisions(repo_key: str, revisions: dict[str, str], configs: dict, work: Path,
+                      mode: str, paths: list[str], *, agent: bool = False) -> tuple[dict[str, Path], dict[str, str], dict]:
+    """Export multiple committed revisions of one source repo into isolated temp trees."""
+    if mode not in ("local", "git"):
+        raise ValueError(f"无效来源模式 {mode}")
+    config = configs[repo_key]
+    url = config["url"]
+    shared = public_url(url)
+    checked = {label: _check_revision(rev, label) for label, rev in revisions.items()}
+    if mode == "local":
+        repo = config["local_path"].resolve()
+        if not repo.is_dir() or not (repo / ".git").exists():
+            raise ValueError(f"缺少 {repo_key} Git 源仓库 {repo}，请配置 --sources 或切换 --source-mode git")
+        shas = {}
+        for label, rev in checked.items():
+            try:
+                shas[label] = git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
+            except ValueError as exc:
+                raise ValueError(f"本地 {repo_key} 仓库找不到提交 {rev!r}，请先 git fetch 或核对提交") from exc
+    else:
+        repo = work / f"repo-{repo_key}"
+        shas = _resolve_git_revisions(repo, url, checked)
+    trees: dict[str, Path] = {}
+    unique_paths = sorted(set(paths))
+    for label, sha in shas.items():
+        tree = work / f"tree-{repo_key}-{label}"
+        tree.mkdir(parents=True, exist_ok=True)
+        snapshot(repo, sha, tree, unique_paths, agent=agent)
+        trees[label] = tree
+    return trees, shas, {"repo": repo_key, "mode": mode, "url": shared}
 
 
 def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan=False):

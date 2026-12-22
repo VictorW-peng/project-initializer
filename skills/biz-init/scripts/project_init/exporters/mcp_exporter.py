@@ -104,7 +104,8 @@ def export_mcp(root: Path, source: Path, manifest: dict) -> None:
     part = manifest["components"]["mcp"]
     project = manifest["project"]
     dst = root / part["dir"]
-    copy_tree(source, dst, contract("mcp")["include"])
+    spec = contract("mcp")
+    copy_tree(source, dst, spec.get("include"), exclude=tuple(spec.get("exclude", ())))
     _service_overview(dst, dst == root, part["ports"]["http"])
     _technical_guides(dst / "docs", part["ports"]["http"])
     _equipment_docs(dst / "examples/equipment/README.md")

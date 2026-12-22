@@ -1,0 +1,34 @@
+{
+  "id": "agent",
+  "runtime": {"health_path": "/api/health"},
+  "source_repo": "agent",
+  "source_subdir": "backend",
+  "exclude": [],
+  "frontend": "frontend-module",
+  "standards": [],
+  "upgrade": {
+    "protected": [
+      "app/business/**",
+      "tests/business/**",
+      "frontend:renderers/**",
+      "application.json",
+      "docs/business-agent.md"
+    ],
+    "merge": [
+      "pyproject.toml",
+      "uv.lock",
+      ".env.example",
+      "compose.yaml",
+      "Dockerfile",
+      "AGENTS.md",
+      "frontend:style.css"
+    ],
+    "entry_globs": [
+      "*.sh",
+      "*.ps1",
+      "windows/*.ps1",
+      "Dockerfile",
+      "compose.yaml"
+    ]
+  }
+}

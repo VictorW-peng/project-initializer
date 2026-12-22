@@ -53,6 +53,7 @@ configured() {
 check_service() {
     local kind=${templates[$role]} tool file key receipt rc=0
     local files=(install.sh start.sh stop.sh) tools=(setsid)
+    if [[ -f service.sh ]]; then files=(service.sh); fi
     if [[ $role == agent ]]; then files+=(.env.example); else files+=(.env.local); fi
     if [[ $role == frontend ]]; then
         files+=(package.json package-lock.json .npmrc)
@@ -115,8 +116,16 @@ check_service() {
 }
 
 status_service() {
-    local port=${ports[$role]} native code state=Unknown
-    if [[ -f status.sh ]] && native=$(timeout 3 bash ./status.sh 2>/dev/null) && [[ $native == Stopped ]]; then
+    local port=${ports[$role]} native code rc=0 state=Unknown
+    if [[ -f service.sh ]]; then
+        native=$(timeout 3 bash ./service.sh status 2>/dev/null) || rc=$?
+        if [[ $rc -eq 3 || $native == Stopped ]]; then
+            state=Stopped
+        elif code=$(curl -q --noproxy '*' --max-time 2 -s -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:$port${paths[$role]}" 2>/dev/null); then
+            if [[ $code == 2?? ]]; then state='Accessible (HTTP only)'; else state='Not ready'; fi
+        fi
+    elif [[ -f status.sh ]] && native=$(timeout 3 bash ./status.sh 2>/dev/null) && [[ $native == Stopped ]]; then
         state=Stopped
     elif code=$(curl -q --noproxy '*' --max-time 2 -s -o /dev/null -w '%{http_code}' \
         "http://127.0.0.1:$port${paths[$role]}" 2>/dev/null); then
@@ -130,13 +139,18 @@ run_service() (
     case "$action" in
         check) check_service ;;
         status) status_service ;;
-        start) bash ./start.sh "$environment" ;;
-        stop) bash ./stop.sh ;;
+        start)
+            if [[ -f service.sh ]]; then bash ./service.sh start "$environment"
+            else bash ./start.sh "$environment"; fi ;;
+        stop)
+            if [[ -f service.sh ]]; then bash ./service.sh stop
+            else bash ./stop.sh; fi ;;
         install)
             if [[ $role == frontend && -n ${dirs[agent]-} ]]; then
                 node "$root/scripts/sync-agent-lock.cjs" || return 1
             fi
-            if [[ ${templates[$role]} == python-service ]]; then bash ./install.sh http
+            if [[ -f service.sh ]]; then bash ./service.sh install
+            elif [[ ${templates[$role]} == python-service ]]; then bash ./install.sh http
             else bash ./install.sh; fi ;;
     esac
 )

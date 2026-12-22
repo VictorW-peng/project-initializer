@@ -1,16 +1,61 @@
-# 业务项目初始化工具
+# 业务项目生命周期 Skills 套件（`biz-*`）
 
-Windows 用户双击 **[start.bat](start.bat)**，按中文提示选择项目类型和扩展能力。电脑需要 Python 3.11 或更高版本和 Git。
+本仓库提供一套**零 `pip install`、纯 Python 3.11+ 标准库 + Git** 的标准 Agent Skills，位于 [skills/](skills/) 下，拆分为 4 个职责独立的 Skill：
 
-1. 填写项目名称、存放目录和英文标识。例如 `D:\Projects` 和 `quality-system` 会生成 `D:\Projects\quality-system`。
-2. 按编号选择项目类型和扩展能力，多选可输入 `1,2`。普通应用暂时不需要扩展时选 `0`。
-3. 核对清单，按 `1` 创建、`2` 返回修改或 `0` 取消。创建成功后从新项目的 `README.md` 开始，按 `docs/STATUS.md` 完成配置。组件开发指南见 `docs/README.md`。
+| Skill | 目录 | 职责 |
+| --- | --- | --- |
+| **`biz-init`** | [skills/biz-init/](skills/biz-init/) | 对话式新建业务项目（带选项介绍与序号表格，含共享确定性底座 `scripts/` 与 `assets/`） |
+| **`biz-add`** | [skills/biz-add/](skills/biz-add/) | 向已有 `monorepo` 单仓追加 `agent` / `algorithm` / `mcp` |
+| **`biz-upgrade`** | [skills/biz-upgrade/](skills/biz-upgrade/) | 通用上游模板升级（三方哈希扫描 → 业务仓改造方案 → 独立分支安全同步与验收） |
+| **`biz-doctor`** | [skills/biz-doctor/](skills/biz-doctor/) | 只读离线项目体检与排查 |
 
-给同事使用时，将 `start.bat`、`sources.json` 和完整的 `src/` 放在同一目录。详细示例见[使用说明](docs/quickstart.txt)。
+> 导出与升级均采用**黑名单排除模式**，并自动兼容模板的统一脚本（`service.sh`/`service.ps1`）与传统脚本（`start.sh`/`windows/start.ps1`），上游模板 `main` 新增或重构脚本无需修改 Skill 即可直接拉取。
 
-## 运行新项目
+## 安装与更新
 
-v0.2.0 生成的项目可以脱离初始化工具运行。在**生成的业务项目根目录**按顺序执行下表中的命令。先按检查结果和项目内的 `docs/STATUS.md` 准备工具、私有配置和外部依赖，首次使用或依赖变更后再安装。
+将 [skills/](skills/) 下的 4 个 `biz-*` 目录并列复制到（或软链/目录联接到）Coding Agent 的全局 skills 目录（如 `~/.agents/skills/`）即可，**无需 `pip install`**：
+
+```powershell
+# Windows PowerShell（目录联接示例，后续 git pull 即自动更新）
+$repo = "<本仓库绝对路径>"
+foreach ($name in 'biz-init','biz-add','biz-upgrade','biz-doctor') {
+  New-Item -ItemType Junction -Path "$HOME\.agents\skills\$name" -Target "$repo\skills\$name"
+}
+```
+
+```sh
+# Linux / macOS / WSL（软链示例）
+repo="<本仓库绝对路径>"
+for name in biz-init biz-add biz-upgrade biz-doctor; do
+  ln -s "$repo/skills/$name" "$HOME/.agents/skills/$name"
+done
+```
+
+> `biz-add`、`biz-upgrade`、`biz-doctor` 复用同级 `../biz-init/scripts/cli.py`，因此 4 个目录需安装在同一 skills 根目录下。电脑需要 Python 3.11+ 和 Git。
+
+## 日常使用
+
+1. **新建项目（`/biz-init`）**：新建空工作目录并用 Coding Agent 打开，调用 `biz-init`，按带序号的配置表确认项目类型、扩展能力和端口即可完成初始化。
+2. **追加能力（`/biz-add`）**：打开已有单仓业务项目，调用 `biz-add` 追加 `agent`、`algorithm` 或 `mcp`。
+3. **模板升级（`/biz-upgrade`）**：打开已有业务项目，调用 `biz-upgrade` 先输出改造方案到 `docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 项目可指定 `.scratch/...`），确认后开分支执行同步与验证。
+4. **离线体检（`/biz-doctor`）**：打开业务项目，调用 `biz-doctor` 执行离线静态检查。
+
+直接命令行调用方式见 [docs/cli.md](docs/cli.md)。
+
+## 自定义模板来源（可选）
+
+内置默认配置位于 [skills/biz-init/assets/sources.json](skills/biz-init/assets/sources.json)（默认 `source_mode: "git"`，拉取各模板 `main` 分支）。如需切换本地模板目录或私有镜像，建议配置在**仓库外部**，避免 `git pull` 冲突。
+
+按优先级从高到低合并：
+
+1. 命令行 `--sources <path>`
+2. 环境变量 `PROJECT_INIT_SOURCES`
+3. 用户级配置 `~/.project-initializer/sources.json`
+4. 内置默认 `skills/biz-init/assets/sources.json`
+
+## 运行生成后的新项目
+
+新项目可以脱离本 Skill 套件独立运行。在**生成的业务项目根目录**执行：
 
 | 操作 | Windows PowerShell | Linux / WSL |
 | --- | --- | --- |
@@ -20,50 +65,19 @@ v0.2.0 生成的项目可以脱离初始化工具运行。在**生成的业务�
 | 查看状态 | `.\scripts\dev.ps1 status` | `bash scripts/dev.sh status` |
 | 停止 | `.\scripts\dev.ps1 stop` | `bash scripts/dev.sh stop` |
 
-例如，暂时只开发 Web 前后端时，在每条命令末尾加 `-Services backend,frontend` 或 `--services backend,frontend`。未选择的 Agent 不需要先配置模型。项目实际入口地址见生成的 `README.md`。旧项目仍按原有脚本操作，详见[版本兼容说明](docs/cli.md#业务仓本地运行与版本兼容)。
-
-## 首次使用工程技能（可选）
-
-新项目自带基础 `AGENTS.md` 和各组件的技术约定。初始化器不预设工单系统、标签或领域文档布局，也不会自动运行技能。
-
-如需使用 SDD 工程技能，在已安装技能的 Codex 中打开**新业务项目根目录**，首次使用前运行一次 `$setup-matt-pocock-skills`。根据实际业务仓选择工单管理方式，确认配置草稿后再写入。所有组件共用这份配置，无需逐个初始化。未使用技能的团队可直接开发。
-
-## 切换模板来源
-
-编辑根目录的 [sources.json](sources.json)，保存后重新双击 `start.bat`。确认页会显示当前模板来源。
-
-| `source_mode` | 取源方式 |
-| --- | --- |
-| `"git"`（默认） | 按各仓库的 `url` 和 `ref` 拉取模板，需要仓库读取权限。 |
-| `"local"` | 直接读取各仓库的 `local_path`，不联网拉取。若目录是 Git 仓库，只使用本地已提交的 HEAD。 |
-
-`app` 提供应用、算法和公共规范，`agent` 提供智能体，`mcp` 提供工具服务。路径可以写成 `D:/Templates/app-service-platform`，也可以使用相对于 `sources.json` 的路径，例如 `../app-service-platform`。
-
-省略配置文件或 `source_mode` 时，双击向导使用 Git。命令行新建项目仍默认使用本地模式。
-
-## 项目目录
-
-| 位置 | 用途 |
-| --- | --- |
-| [project-init.py](project-init.py) | 命令行入口，支持 `new`、`doctor`、`add`，默认读取本机模板。详见[命令行说明](docs/cli.md) |
-| [src/project_init/](src/project_init/) | 中文向导、命令行及项目生成逻辑 |
-| [src/project_init/data/](src/project_init/data/) | 内置默认值、六份模板清单和渲染模板，日常修改请使用根目录的 [sources.json](sources.json) |
-| [docs/](docs/) | 使用说明、命令行参数和[设计文档](docs/design.md) |
-| [tests/](tests/) | 自动化测试 |
-| [scripts/](scripts/) | 可选的维护脚本，运行工具和测试时无需执行 |
-| [.scratch/mvp/](.scratch/mvp/) | 首版验收和评审记录 |
+例如，只开发 Web 前后端时，可在命令末尾加 `-Services backend,frontend` 或 `--services backend,frontend`。详见生成的 `README.md` 与 `docs/STATUS.md`。
 
 ## 验证
 
-在工具仓根目录运行标准库测试。集成测试需要三套实际上游目录，缺少时会跳过对应测试。浅克隆用例使用本地 Git 镜像，不会向远端推送。脚本测试按当前系统执行 PowerShell 或 Bash，状态测试仅使用本机临时 HTTP 测试端点。前端锁测试使用 Node.js、Git 和 npm 替身，不下载应用依赖。
+在仓库根目录运行标准库测试：
 
 ```powershell
-$env:PYTHONPATH = "$PWD/src"
+$env:PYTHONPATH = "$PWD/skills/biz-init/scripts"
 python -B -m unittest discover -s tests -v
 ```
 
 ```sh
-PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+PYTHONPATH=skills/biz-init/scripts python3 -B -m unittest discover -s tests -v
 ```
 
-首版验证范围和限制见[验收记录](.scratch/mvp/spec.md)。
+集成测试需要三套实际上游目录，缺少时会跳过对应测试。升级对比/同步测试完全离线，使用本机临时 Git 仓库。首版验证范围见[验收记录](.scratch/mvp/spec.md)。

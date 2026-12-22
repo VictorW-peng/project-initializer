@@ -1,8 +1,10 @@
 # 工具仓协作约定
 
-范围以[首版设计](docs/design.md)和[首版验收](.scratch/mvp/spec.md)为准。保持 Python 3.11+ 标准库实现，所有模板及辅助资源随工具分发。不要修改上游仓库。
+范围以[设计文档](docs/design.md)、[首版验收](.scratch/mvp/spec.md)和标准 Skill 规范为准。保持 Python 3.11+ 标准库实现（零 `pip install`），所有模板、脚本及静态资源随 Skills 仓库分发。不要修改上游仓库。
 
-- 选项、组合与路径校验由 `plan.py` 统一处理，六套模板可导出范围见 `src/project_init/data/manifests/`。
-- 改写只落到已知文件和字段。不得把本机路径、未提交配置或凭据带入产物。
-- 新建、追加和体检不得安装应用依赖、刷新依赖锁、启动服务、访问数据库或执行应用构建。追加前先验证写入范围，冲突时保留原文件。
+- `skills/` 下提供 4 个以 `biz-` 为前缀的独立标准 Skill：`biz-init`（含共享底座 `scripts/cli.py`、`scripts/project_init/`、`assets/`）、`biz-add`、`biz-upgrade`、`biz-doctor`（后三者调用同级 `../biz-init/scripts/cli.py`）。仓库根目录仅保留 `skills/`、`docs/`、`tests/`、`.scratch/`、`README.md`、`AGENTS.md`。
+- 各 `SKILL.md` 只写通用流程、选项介绍、红线和验证规则，不得硬编码具体模板的新功能清单或易变版本细节。
+- 选项、组合与路径校验由 `plan.py` 统一处理；六套模板契约与默认升级分区规则见 `skills/biz-init/assets/manifests/`。独立服务与 Agent 模板优先采用黑名单排除（`exclude` + `common.blocked`），避免写死易变的顶层脚本白名单；`doctor.py` 与 `dev.{ps1,sh}` 自动兼容统一脚本（`service.sh`/`service.ps1`）与传统脚本布局。
+- 改写只落到已知文件和字段；通用升级引擎（`template_diff.py`）使用黑名单扫描，严格保护业务区、合并区、私有配置与 `project-manifest.json`。不得把本机路径、未提交配置或凭据带入产物。
+- 新建、追加、升级扫描/同步和体检不得安装应用依赖、刷新依赖锁、启动服务、访问数据库或执行应用构建。追加与同步前先校验写入范围与哈希，冲突时保留原文件。
 - 测试按 [README](README.md#验证) 的方式运行。涉及模板的修改需核对真实模板导出结果，注明未覆盖的平台和场景。临时输出与交付项目分开。

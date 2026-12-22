@@ -1,0 +1,8 @@
+{
+  "id": "mcp",
+  "runtime": {"health_path": "/health/readiness"},
+  "source_repo": "mcp",
+  "source_subdir": ".",
+  "exclude": ["docs/adr", "docs/agents", "docs/initialization.md", "docs/releases"],
+  "standards": ["python", "templates/service-feature-design.md"]
+}

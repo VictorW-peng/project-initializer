@@ -122,3 +122,28 @@ class ScriptTests(unittest.TestCase):
             self.assertIn(f"algorithm {ports[2]} Unknown", out)
             self.assertIn("agent 15002 Stopped", out)
             self.assertEqual(requests, ["/health/readiness", "/reports/"])
+
+    def test_unified_service_entrypoint_auto_detection(self):
+        self.plan = project_plan(self.root, "Demo", "none", ["agent"], layout="flat")
+        render(self.root, self.plan)
+        if WINDOWS:
+            write_text(
+                self.root / "service.ps1",
+                "param($Action, $Env)\n"
+                "if ($Action -eq 'status') { exit 3 }\n"
+                "Write-Output \"unified-$Action $Env\"\n",
+            )
+        else:
+            write_text(
+                self.root / "service.sh",
+                "#!/usr/bin/env bash\n"
+                "if [[ $1 == status ]]; then exit 3; fi\n"
+                "echo \"unified-$1 $2\"\n",
+            )
+        write_text(self.root / ".env.example", "SERVER_PORT=15002\n")
+        write_text(self.root / "pyproject.toml", "[project]\nname='demo'\n")
+        write_text(self.root / "uv.lock", "version = 1\n")
+        self.assertIn("unified-install", self.invoke("install", SELECT, "agent"))
+        self.assertIn("unified-start test", self.invoke("dev", "start", "test", SELECT, "agent"))
+        self.assertIn("unified-stop", self.invoke("dev", "stop", SELECT, "agent"))
+        self.assertIn("agent 15002 Stopped", self.invoke("dev", "status", SELECT, "agent"))

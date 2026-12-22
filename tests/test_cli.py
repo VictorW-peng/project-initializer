@@ -87,6 +87,46 @@ class CommandTests(CommandCase):
             out = self.cli("new", self.root, "--config", config, "--interactive", "--dry-run")
         self.assertEqual(set(json.loads(out)["components"]), {"agent", "mcp"})
 
+    def test_sources_override_priority_and_relative_paths(self):
+        defaults = self.work / "default-sources.json"
+        user = self.work / "user-sources.json"
+        env_file = self.work / "env-dir" / "sources.json"
+        cli_file = self.work / "cli-dir" / "sources.json"
+        write_json(defaults, {
+            "source_mode": "git",
+            "app": {"url": "https://example.invalid/app.git", "ref": "main", "local_path": "d-app"},
+            "agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": "d-agent"},
+            "mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": "d-mcp"},
+        })
+        write_json(user, {"source_mode": "local", "app": {"local_path": "u-app"}, "agent": {"ref": "user-ref"}})
+        write_json(env_file, {"agent": {"local_path": "e-agent", "ref": "env-ref"}})
+        write_json(cli_file, {"repos": {"mcp": {"local_path": "c-mcp"}}})
+        with patch("project_init.source.DEFAULT_SOURCES", defaults), \
+                patch("project_init.source.USER_SOURCES", user), \
+                patch.dict(os.environ, {"PROJECT_INIT_SOURCES": str(env_file)}):
+            from project_init.source import source_settings
+            mode, merged = source_settings()
+            self.assertEqual(mode, "local")
+            self.assertEqual(merged["app"]["local_path"], user.parent / "u-app")
+            self.assertEqual(merged["agent"]["local_path"], env_file.parent / "e-agent")
+            self.assertEqual(merged["agent"]["ref"], "env-ref")
+            repos = configuration(cli_file)
+            self.assertEqual(repos["mcp"]["local_path"], cli_file.parent / "c-mcp")
+            self.assertEqual(repos["app"]["local_path"], user.parent / "u-app")
+            (env_file.parent / "e-agent" / "backend").mkdir(parents=True)
+            out = self.cli("new", self.root, "--name", "demo", "--base", "none",
+                           "--capabilities", "agent", "--dry-run")
+            self.assertEqual(json.loads(out)["source_mode"], "local")
+
+    def test_doctor_json_output(self):
+        self.root.mkdir()
+        write_json(self.root / MANIFEST, {})
+        out = self.cli("doctor", self.root, "--json", ok=False)
+        data = json.loads(out)
+        self.assertFalse(data["ok"])
+        self.assertTrue(data["errors"])
+        self.assertIsInstance(data["warnings"], list)
+
 
 @unittest.skipUnless(all(c["local_path"].is_dir() for c in configuration(None).values()), "需要三个本地模板源")
 class IntegrationTests(CommandCase):
@@ -100,6 +140,8 @@ class IntegrationTests(CommandCase):
             args.extend(["--layout", "flat"])
         if path:
             args.extend(["--public-path", path])
+        if "--source-mode" not in overrides:
+            args.extend(["--source-mode", "local"])
         output = self.cli(*args, *overrides)
         self.cli("doctor", self.root)
         manifest = read_json(self.root / MANIFEST)
@@ -295,7 +337,7 @@ class IntegrationTests(CommandCase):
         with patch("project_init.source.git", side_effect=dirty_repo) as commands, \
                 patch("builtins.input", side_effect=["agent", "", "y"]):
             out = self.cli("new", self.root, "--name", "example", "--base", "none",
-                           "--interactive", "--no-commit")
+                           "--source-mode", "local", "--interactive", "--no-commit")
         self.assertEqual(out.count("存在未提交改动"), 1)
         self.assertEqual(sum(call.args[1] == "rev-parse" for call in commands.call_args_list), 1)
         self.cli("doctor", self.root)
@@ -305,7 +347,9 @@ class IntegrationTests(CommandCase):
         (source / "backend").mkdir(parents=True)
         repo = configuration(None)["agent"]["local_path"]
         from project_init.common import contract, copy_tree
-        copy_tree(repo / "backend", source / "backend", contract("agent")["include"], agent=True)
+        spec = contract("agent")
+        copy_tree(repo / "backend", source / "backend", spec.get("include"),
+                  agent=True, exclude=tuple(spec.get("exclude", ())))
         shutil.copyfile(source / "backend/.env.example", source / "backend/.env.local")
         (source / "backend/app/.env.private").write_text("private")
         config = self.work / "sources.json"

@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 import sys
 
-from . import assembly, doctor, root_assets
+from . import assembly, doctor, root_assets, template_diff
 from .common import read_json
 from .plan import BASES, CAPABILITIES, derive_id, project_plan
-from .source import configuration, resolve
+from .source import configuration, resolve, source_settings
 
 
 def parser():
@@ -33,6 +33,21 @@ def parser():
         cmd.add_argument("--port", metavar="ROLE=PORT", action="append", default=[])
     check = sub.add_parser("doctor", help="离线只读检查")
     check.add_argument("target", type=Path, nargs="?", default=Path.cwd())
+    check.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
+    diff = sub.add_parser("template-diff", help="对已安装组件执行通用三方文件哈希比对（输出 JSON）")
+    diff.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
+    diff.add_argument("--target", type=Path, default=Path.cwd())
+    diff.add_argument("--ref", help="目标分支、tag 或 commit（默认取配置中的 ref）")
+    diff.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
+    sync = sub.add_parser("template-sync", help="安全同步无冲突框架文件（输出 JSON）")
+    sync.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
+    sync.add_argument("--target", type=Path, default=Path.cwd())
+    sync.add_argument("--to", required=True, help="目标分支、tag 或 commit")
+    sync.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
+    sync.add_argument("--dry-run", action="store_true")
+    for cmd in (diff, sync):
+        cmd.add_argument("--source-mode", choices=("local", "git"))
+        cmd.add_argument("--sources", type=Path)
     return cli
 
 
@@ -88,6 +103,8 @@ def options(args):
     target = raw.resolve()
     if interactive and "project_id" not in config and not derive_id(config["name"], target):
         config["project_id"] = input("项目标识 (ASCII kebab-case) > ").strip()
+    if "source_mode" not in config:
+        config["source_mode"], _ = source_settings()
     sources = configuration(config.pop("sources", None))
     no_commit = config.pop("no_commit", False)
     if not isinstance(no_commit, bool):
@@ -109,8 +126,32 @@ def main(argv=None):
     try:
         if args.command == "doctor":
             report = doctor.inspect(args.target.resolve())
-            report.show()
+            if args.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                report.show()
             return int(bool(report.errors))
+        if args.command == "template-diff":
+            root = args.target.resolve()
+            old = doctor.read_manifest(root)
+            configs = configuration(args.sources)
+            mode = args.source_mode or old["sources"]["mode"]
+            result = template_diff.diff_component(
+                root, args.role, args.ref, configs, mode, from_commit=args.from_commit,
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "template-sync":
+            root = args.target.resolve()
+            old = doctor.read_manifest(root)
+            configs = configuration(args.sources)
+            mode = args.source_mode or old["sources"]["mode"]
+            result = template_diff.sync_component(
+                root, args.role, args.to, configs, mode,
+                from_commit=args.from_commit, dry_run=args.dry_run,
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "new":
             root, manifest, configs, no_commit, interactive = options(args)
             if args.dry_run or interactive:

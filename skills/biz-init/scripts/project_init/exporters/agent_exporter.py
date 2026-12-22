@@ -8,7 +8,10 @@ def export_agent(root: Path, source: Path, manifest: dict) -> None:
     part = manifest["components"]["agent"]
     spec, project = contract("agent"), manifest["project"]
     dst = root / part["dir"]
-    copy_tree(source / spec["source_subdir"], dst, spec["include"], agent=True)
+    copy_tree(
+        source / spec["source_subdir"], dst, spec.get("include"),
+        agent=True, exclude=tuple(spec.get("exclude", ())),
+    )
     renderer = ""
     if "frontend_dir" in part:
         copy_tree(source / spec["frontend"], root / part["frontend_dir"], agent=True)

@@ -1,0 +1,10 @@
+{
+  "id": "python-service",
+  "runtime": {"health_path": "/health"},
+  "source_repo": "app",
+  "source_subdir": "python-service-template",
+  "exclude": ["docs/initialization.md"],
+  "standards": ["python", "templates/service-feature-design.md"],
+  "port_key": "SERVICE_PORT",
+  "original_port": 18083
+}

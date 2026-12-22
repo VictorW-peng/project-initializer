@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 
-HELPER = Path(__file__).resolve().parents[1] / "src/project_init/data/templates/scripts/sync-agent-lock.cjs"
+HELPER = Path(__file__).resolve().parents[1] / "skills/biz-init/assets/templates/scripts/sync-agent-lock.cjs"
 APP = Path(__file__).resolve().parents[2] / "app-service-platform"
 MOCK_NPM = r"""
 const fs = require('node:fs');
