@@ -8,6 +8,7 @@ from .source import public_url, required
 
 BASES = ("java-react", "python-react", "java-service", "python-service", "none")
 CAPABILITIES = ("agent", "algorithm", "mcp")
+SERVICES_DIR = "services"
 DEFAULT_PORTS = {"frontend": 8001, "agent": 15002, "algorithm": 18080, "mcp": 18082}
 START_ORDER = ("mcp", "algorithm", "backend", "agent", "frontend")
 MANIFEST = "project-manifest.json"
@@ -27,7 +28,7 @@ def derive_id(name: str, target: Path) -> str | None:
 
 def project_plan(target: Path, name: str, base: str, capabilities=(), project_id=None,
                  version="0.1.0", layout="monorepo", public_path=None, ports=None,
-                 source_mode="local") -> dict:
+                 source_mode="local", *, services_dir: str = SERVICES_DIR) -> dict:
     if not isinstance(name, str) or not name.strip() or not name.isprintable():
         raise ValueError("请提供有效的 --name")
     if project_id is None:
@@ -73,11 +74,12 @@ def project_plan(target: Path, name: str, base: str, capabilities=(), project_id
             raise ValueError(f"{role} 和 {used[port]} 端口冲突 {port}")
         used[port] = role
         standards.update(contract(template)["standards"])
-        components[role] = {"template": template, "dir": "." if layout == "flat" else role,
+        comp_dir = "." if layout == "flat" else (f"{services_dir}/{role}" if services_dir else role)
+        components[role] = {"template": template, "dir": comp_dir,
                             "ports": {"http": port}, "source_commit": None}
     wired = web and "agent" in roles
     if wired:
-        components["agent"]["frontend_dir"] = "frontend/src/modules/agent"
+        components["agent"]["frontend_dir"] = f"{components['frontend']['dir']}/src/modules/agent"
     return {
         "schema_version": 1,
         "initializer": {"created_version": __version__, "current_version": __version__},
@@ -119,9 +121,14 @@ def replan(old: dict, extra=None, port=None) -> dict:
         caps.append(extra)
         if port is not None:
             ports[extra] = port
+    services_dir = SERVICES_DIR
+    if p["layout"] == "monorepo" and parts:
+        first_role, first_part = next(iter(parts.items()))
+        if isinstance(first_part, dict) and first_part.get("dir") == first_role:
+            services_dir = ""
     plan = project_plan(Path("."), p["name"], base, caps, p["id"], p["version"], p["layout"],
                         p["public_path"] if "frontend" in parts else None, ports,
-                        old["sources"]["mode"])
+                        old["sources"]["mode"], services_dir=services_dir)
     # Replanning an existing project must never upgrade its generated assets.
     if "initializer" not in old:
         del plan["initializer"]

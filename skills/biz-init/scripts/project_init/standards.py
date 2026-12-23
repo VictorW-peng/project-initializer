@@ -40,7 +40,12 @@ def merge(root, source, manifest, old_groups=()):
         def host_link(m):
             if m[2] != front:
                 return m[1] + "（上游参考）"
-            return f"[{m[1]}]({relative(root / m[3], doc)})"
+            rel_target = m[3]
+            for role in ("frontend", "backend"):
+                if rel_target.startswith(role + "/") and role in manifest["components"]:
+                    rel_target = manifest["components"][role]["dir"] + rel_target[len(role):]
+                    break
+            return f"[{m[1]}]({relative(root / rel_target, doc)})"
 
         result = re.sub(r"\[([^\]]+)\]\(\.\./\.\./(java-react|python-react)-template/([^)]+)\)",
                         host_link, text)

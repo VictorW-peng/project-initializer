@@ -41,7 +41,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ..
 | --- | --- |
 | `--base` | `java-react`、`python-react`、`java-service`、`python-service`、`none`。选择 `none` 至少需一项附加能力。 |
 | `--capabilities` | `agent algorithm mcp`，可空格或逗号分隔。只在 React 宿主同时选择 Agent 时接入聊天页面。 |
-| `--layout` | 默认 `monorepo`。单独的 Java 服务、Python 服务、Agent 或 MCP 可用 `flat`，平铺项目不支持追加。 |
+| `--layout` | 默认 `monorepo`（组件统一置于 `services/<role>/` 下，仍兼容存量顶层 `<role>/` 项目）。单独的 Java 服务、Python 服务、Agent 或 MCP 可用 `flat`，平铺项目不支持追加。 |
 | `--name`、`--project-id`、`--version` | 显示名可为中文，自动从 ASCII 名称或目录推导小写连字符标识。默认版本 `0.1.0`。 |
 | `--public-path` | 仅适用于 Web，例如 `/tools/`。默认 `/`，聊天页面位于该路径下的 `chat/`。 |
 | `--port` | 可重复指定 `角色=端口`。前端 8001，Java 后端 8080，Python 后端 8000，Agent 15002，算法 18080，MCP 18082。 |

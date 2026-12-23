@@ -9,7 +9,22 @@ const { isDeepStrictEqual } = require('node:util');
 const name = 'react-markdown';
 const version = '10.1.0';
 const lockFile = 'package-lock.json';
-const manifest = '../project-manifest.json';
+
+function findManifest() {
+  const candidates = [
+    path.resolve(__dirname, '..', 'project-manifest.json'),
+    path.resolve('..', 'project-manifest.json'),
+    path.resolve('..', '..', 'project-manifest.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.lstatSync(candidate).isFile()) return candidate;
+    } catch (error) {
+      if (error && error.code !== 'ENOENT') throw error;
+    }
+  }
+  return candidates[0];
+}
 
 class SyncError extends Error {}
 function check(ok, message) {
@@ -47,6 +62,7 @@ function updateCandidate(dir) {
 }
 
 function sync() {
+  const manifest = findManifest();
   const wiring = JSON.parse(read(manifest)).wiring;
   if (!wiring.agent_lock) return;
   check(wiring.agent && wiring.agent_lock.dependency === name && wiring.agent_lock.version === version,

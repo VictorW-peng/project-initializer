@@ -72,7 +72,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|d
    - 逐项执行回归清单中的核心业务回归、适用组件测试与前端构建/护栏；
    - 运行离线体检：`... doctor "<业务仓>" --json`，确保零 `ERROR`。
 6. **收尾更新元数据**：
-   - **仅在全部适用验证通过且为整版对齐（非局部挑拣）时**，才更新 `project-manifest.json` 的 `sources.repos.<repo>.commit` 与该来源下所有对齐组件的 `source_commit`（以及 `agent/application.json` 来源 commit）。
+   - **仅在全部适用验证通过且为整版对齐（非局部挑拣）时**，才更新 `project-manifest.json` 的 `sources.repos.<repo>.commit` 与该来源下所有对齐组件的 `source_commit`（以及 Agent 目录下的 `application.json` 来源 commit）。
    - 验证未通过或仅完成部分时保持原 `source_commit` 不变，向用户列出已完成项、验证结果与未完成项，便于零成本放弃分支。
 
 ## 红线

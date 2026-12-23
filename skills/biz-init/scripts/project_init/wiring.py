@@ -34,17 +34,18 @@ def _target(manifest: dict) -> str:
     return f"http://127.0.0.1:{manifest['components']['agent']['ports']['http']}"
 
 
-def _patch(name: str, text: str, anchor: str, replacement: str) -> str:
+def _patch(name: str, text: str, anchor: str, replacement: str, front_dir: str = "frontend") -> str:
     if text.count(anchor) != 1:
-        raise ValueError(f"frontend/{name} 无法唯一定位接线位置 {anchor!r}，已停止")
+        raise ValueError(f"{front_dir}/{name} 无法唯一定位接线位置 {anchor!r}，已停止")
     return text.replace(anchor, replacement, 1)
 
 
 def wire(root: Path, manifest: dict) -> None:
-    frontend = root / manifest["components"]["frontend"]["dir"]
+    front_dir = manifest["components"]["frontend"]["dir"]
+    frontend = root / front_dir
     bridge = frontend / BRIDGE
     if bridge.exists():
-        raise ValueError(f"frontend/{BRIDGE} 已存在，拒绝覆盖")
+        raise ValueError(f"{front_dir}/{BRIDGE} 已存在，拒绝覆盖")
     edits = {name: read_text(frontend / name) for name in (ROUTES, VITE, TOKENS, STYLELINT, *GUARDS)}
     routes = edits[ROUTES] + read_text(frontend / "src/app/routes/route-constants.ts")
     if "AgentRoute" in routes or re.search(r"""['"`]/?chat(?:/|['"`])""", routes):
@@ -53,41 +54,43 @@ def wire(root: Path, manifest: dict) -> None:
         raise ValueError("前端已有 Agent 身份重置或代理，拒绝覆盖")
     for name in ENVS:
         if AGENT_TARGET.search(read_text(frontend / name)):
-            raise ValueError(f"frontend/{name} 已有 AGENT_PROXY_TARGET，拒绝覆盖")
+            raise ValueError(f"{front_dir}/{name} 已有 AGENT_PROXY_TARGET，拒绝覆盖")
 
     wildcard = "    {\n      path: '*',"
-    edits[ROUTES] = _patch(ROUTES, edits[ROUTES], wildcard, ROUTE + wildcard)
+    edits[ROUTES] = _patch(ROUTES, edits[ROUTES], wildcard, ROUTE + wildcard, front_dir)
     proxy = "      proxy: {\n"
     api = "        " + API_KEY
-    edits[VITE] = _patch(VITE, edits[VITE], proxy + api, proxy + AGENT_PROXY + api)
+    edits[VITE] = _patch(VITE, edits[VITE], proxy + api, proxy + AGENT_PROXY + api, front_dir)
 
     set_token = "    setToken: (nextToken: string | undefined) => {\n"
     clear = "    clearToken: () => {\n"
     edits[TOKENS] = RESET_IMPORT + _patch(
         TOKENS, edits[TOKENS], set_token + "      token = nextToken;",
         set_token + "      if (token && token !== nextToken) resetChatIdentity();\n      token = nextToken;",
+        front_dir,
     )
     edits[TOKENS] = _patch(
         TOKENS, edits[TOKENS], clear + "      token = undefined;",
         clear + "      resetChatIdentity();\n      token = undefined;",
+        front_dir,
     )
 
     ignore = re.search(r"(?m)^  ignoreFiles: \[[^\]\n]+\]", edits[STYLELINT])
     if not ignore:
-        raise ValueError(f"frontend/{STYLELINT} 找不到 ignoreFiles 列表，已停止")
+        raise ValueError(f"{front_dir}/{STYLELINT} 找不到 ignoreFiles 列表，已停止")
     if "src/modules/agent/**" not in ignore[0]:
         amended = ignore[0][:-1].rstrip().removesuffix(",") + ", 'src/modules/agent/**']"
-        edits[STYLELINT] = _patch(STYLELINT, edits[STYLELINT], ignore[0], amended)
+        edits[STYLELINT] = _patch(STYLELINT, edits[STYLELINT], ignore[0], amended, front_dir)
     for name, agent_dir in GUARDS.items():
         path = "    const path = join(directory, entry.name);\n"
-        edits[name] = _patch(name, edits[name], path, path + f"    if (path === {agent_dir}) return [];\n")
+        edits[name] = _patch(name, edits[name], path, path + f"    if (path === {agent_dir}) return [];\n", front_dir)
 
     edits[BRIDGE] = read_text(resource("templates/frontend/AgentRoute.tsx"))
     package_path = frontend / "package.json"
     package = read_json(package_path)
     deps = package.setdefault("dependencies", {})
     if not isinstance(deps, dict):
-        raise ValueError("frontend/package.json 的 dependencies 必须是对象")
+        raise ValueError(f"{front_dir}/package.json 的 dependencies 必须是对象")
     if "react-markdown" not in deps:
         deps["react-markdown"] = AGENT_LOCK["version"]
         if "initializer" in manifest:
@@ -117,7 +120,8 @@ def _check_nginx(conf: str, base: str, errors: list[str]) -> None:
 
 
 def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[str]) -> None:
-    frontend = root / manifest["components"]["frontend"]["dir"]
+    front_dir = manifest["components"]["frontend"]["dir"]
+    frontend = root / front_dir
 
     def read(name: str) -> str:
         path = frontend / name
@@ -125,37 +129,37 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
 
     for entry in ("index.ts", "core/index.ts", "components/ChatPage.tsx", "renderers/index.ts", "style.css"):
         if not (frontend / "src/modules/agent" / entry).is_file():
-            errors.append(f"缺少 frontend/src/modules/agent/{entry}")
+            errors.append(f"缺少 {front_dir}/src/modules/agent/{entry}")
     bridge = read(BRIDGE)
     if not all(part in bridge for part in ("<AuthGuard>", "<ChatProvider", "<ChatPage")):
-        errors.append(f"frontend/{BRIDGE} 缺失或未挂载受保护的聊天页面")
+        errors.append(f"{front_dir}/{BRIDGE} 缺失或未挂载受保护的聊天页面")
     route = r"""path:\s*['"]/chat/\*['"],\s*lazy:\s*\(\)\s*=>\s*import\(['"]\.\./\.\./modules/AgentRoute['"]\)"""
     if not re.search(route, read(ROUTES)):
-        errors.append(f"frontend/{ROUTES} 缺少 /chat/* 懒加载路由")
+        errors.append(f"{front_dir}/{ROUTES} 缺少 /chat/* 懒加载路由")
     tokens = read(TOKENS)
     if RESET_IMPORT.strip() not in tokens or tokens.count("resetChatIdentity();") < 2:
-        errors.append(f"frontend/{TOKENS} 缺少登录态切换重置")
+        errors.append(f"{front_dir}/{TOKENS} 缺少登录态切换重置")
     for name in ENVS:
         targets = AGENT_TARGET.findall(read(name))
         if [value.strip() for value in targets] != [_target(manifest)]:
-            errors.append(f"frontend/{name} 应配置 AGENT_PROXY_TARGET={_target(manifest)}")
+            errors.append(f"{front_dir}/{name} 应配置 AGENT_PROXY_TARGET={_target(manifest)}")
     vite = re.sub(r"(?m)^\s*//.*", "", read(VITE))
     agent, api = vite.find(AGENT_KEY), vite.find(API_KEY)
     if not (0 <= agent < api and "values.AGENT_PROXY_TARGET" in vite[agent:api]):
-        errors.append("frontend/vite.config.ts 应在通用 /api 之前配置 /api/agent 代理")
+        errors.append(f"{front_dir}/vite.config.ts 应在通用 /api 之前配置 /api/agent 代理")
     nginx = root / "deploy/nginx/default.conf"
     _check_nginx(read_text(nginx) if nginx.is_file() else "", manifest["project"]["public_path"], errors)
 
     if "src/modules/agent/**" not in read(STYLELINT):
-        errors.append(f"frontend/{STYLELINT} 未排除 Agent 子树")
+        errors.append(f"{front_dir}/{STYLELINT} 未排除 Agent 子树")
     for name, agent_dir in GUARDS.items():
         if agent_dir not in read(name):
-            errors.append(f"frontend/{name} 未排除 Agent 子树")
+            errors.append(f"{front_dir}/{name} 未排除 Agent 子树")
 
     package = read_json(frontend / "package.json")
     deps = package.get("dependencies")
     if not isinstance(deps, dict) or not deps.get("react-markdown"):
-        errors.append("frontend/package.json 缺少 react-markdown 依赖")
+        errors.append(f"{front_dir}/package.json 缺少 react-markdown 依赖")
         return
     lockfile = frontend / "package-lock.json"
     packages = read_json(lockfile).get("packages", {}) if lockfile.is_file() else {}
@@ -166,9 +170,9 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
     resolved = packages.get("node_modules/react-markdown", {}).get("version")
     if locked != deps["react-markdown"] or not resolved or (locked == AGENT_LOCK["version"] and resolved != locked):
         if "initializer" not in manifest:
-            action = "请在 frontend/ 执行 npm install"
+            action = f"请在 {front_dir}/ 执行 npm install"
         elif manifest["wiring"].get("agent_lock") and deps["react-markdown"] == AGENT_LOCK["version"]:
             action = "请在项目根运行 .\\scripts\\install.ps1 -Services frontend 或 bash scripts/install.sh --services frontend"
         else:
             action = "该依赖由项目维护，请先核对 package.json 和锁文件"
-        warnings.append(f"frontend/package-lock.json 尚未同步 react-markdown，{action}")
+        warnings.append(f"{front_dir}/package-lock.json 尚未同步 react-markdown，{action}")

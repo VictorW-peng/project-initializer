@@ -33,7 +33,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" add <agent|algorithm|mcp> --t
      - 若提示受管脚本、部署配置或前端接线挂点存在业务修改冲突，立即停止并列出冲突路径，保留原文件。
 4. **收尾汇报**：
    - 列出变更文件数以及被保护未覆盖的团队文档（如 `AGENTS.md`、`README.md`、`docs/README.md`、`docs/STATUS.md`、`standards/README.md`），提示按需手动补充。
-   - 追加 `agent` 到 React 宿主时，提示运行前端安装脚本同步 `frontend/package-lock.json`。
+   - 追加 `agent` 到 React 宿主时，提示运行前端安装脚本同步前端 `package-lock.json`。
    - 调用 `... doctor "<业务仓>" --json` 二次核验，提醒用户审阅 diff 后提交。
 
 ## 红线

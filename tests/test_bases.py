@@ -28,14 +28,19 @@ class BaseExportTests(unittest.TestCase):
     def test_python_web_swaps_ports_and_keeps_the_dependency_graph(self):
         root = self.export("python-react", public_path="/tools", ports={"frontend": 8000, "backend": 8002})
         guide = read_text(root / "docs/development.md")
-        self.assertIn("backend/src/app/bootstrap/", guide)
+        self.assertIn("services/backend/src/app/bootstrap/", guide)
+        self.assertIn("../services/backend/docs/standards/database-compatibility-standard.md", guide)
+        self.assertIn("services/frontend/src/modules/", guide)
+        self.assertIn("services/backend/docs/database/", guide)
         self.assertIn("npm run api:sync", guide)
         self.assertIn("DBA", guide)
         self.assertNotIn("通用主提示词", guide)
         self.assertNotIn("连接 134", guide)
-        self.assertNotIn("Python React Template", read_text(root / "backend/docs/guide.md"))
+        self.assertNotIn("Python React Template", read_text(root / "services/backend/docs/guide.md"))
+        self.assertIn("(../../AGENTS.md)", read_text(root / "services/backend/AGENTS.md"))
+        self.assertIn("(../../AGENTS.md)", read_text(root / "services/frontend/AGENTS.md"))
         self.assertEqual({p.name for p in (root / "docs").iterdir()}, {"development.md"})
-        front = root / "frontend"
+        front = root / "services/frontend"
         lock = read_json(front / "package-lock.json")
         before = read_json(APP / "python-react-template/frontend/package-lock.json")
         self.assertEqual(lock["name"], "3d-app-frontend")
@@ -54,7 +59,7 @@ class BaseExportTests(unittest.TestCase):
             self.assertIn("PUBLIC_PATH=/tools/", settings)
             self.assertIn("FRONTEND_PORT=8000", settings)
             self.assertIn("API_PROXY_TARGET=http://127.0.0.1:8002", settings)
-            backend = read_text(root / "backend" / f".env.{environment}").splitlines()
+            backend = read_text(root / "services/backend" / f".env.{environment}").splitlines()
             self.assertIn("SERVER__PORT=8002", backend)
             self.assertIn("OBSERVABILITY__METRICS_NAMESPACE=app_3d_app", backend)
         self.assertFalse((root / "tests").exists())
@@ -62,7 +67,7 @@ class BaseExportTests(unittest.TestCase):
     def test_python_backend_and_algorithm_have_distinct_artifacts(self):
         root = self.export("python-service", capabilities=["algorithm"])
         for role, port in (("backend", 8000), ("algorithm", 18080)):
-            service = root / role
+            service = root / "services" / role
             name = f"3d-app-{role}"
             metadata = tomllib.loads(read_text(service / "pyproject.toml"))
             self.assertEqual(metadata["project"]["name"], name)
@@ -81,18 +86,23 @@ class BaseExportTests(unittest.TestCase):
         guide = read_text(root / "docs/development.md")
         self.assertIn("OPENAPI_SOURCE=http://127.0.0.1:9060/api/v3/api-docs", guide)
         self.assertIn("(../standards/java/alibaba-java-taishan-coding-standard.md)", guide)
+        self.assertIn("(../services/backend/docs/development.md)", guide)
+        self.assertIn("services/frontend/src/modules/", guide)
         self.assertIn("(feature-selection.md)", guide)
         options = read_text(root / "docs/feature-selection.md")
         self.assertIn("ORACLE_ENABLED", options)
         self.assertIn("CACHE_TYPE", options)
+        self.assertIn("../services/backend/docs/operations/cache.md", options)
         self.assertNotRegex(guide + options, r"project-guide\.md|本次框架决定|2026-10-18|python-mcp-template")
-        self.assertIn("3d-app-backend.jar", read_text(root / "backend/docs/README.md"))
-        self.assertIn("backend/docs/designs/", read_text(root / "backend/platform-business/AGENTS.md"))
+        backend_readme = read_text(root / "services/backend/docs/README.md")
+        self.assertIn("3d-app-backend.jar", backend_readme)
+        self.assertIn("(../../../docs/STATUS.md)", backend_readme)
+        self.assertIn("services/backend/docs/designs/", read_text(root / "services/backend/platform-business/AGENTS.md"))
         for doc in root.rglob("*.md"):
             self.assertNotRegex(read_text(doc), "java-react-template|Java React Template", str(doc))
-        self.assertEqual(read_json(root / "frontend/project.json")["id"], "3d-app")
-        self.assertTrue((root / "frontend/build.env").is_file())
-        dest = root / "backend"
+        self.assertEqual(read_json(root / "services/frontend/project.json")["id"], "3d-app")
+        self.assertTrue((root / "services/frontend/build.env").is_file())
+        dest = root / "services/backend"
         parent = ET.parse(dest / "pom.xml").findtext("{*}artifactId")
         for module in dest.glob("platform-*/pom.xml"):
             self.assertEqual(ET.parse(module).findtext("{*}parent/{*}artifactId"), parent)
@@ -118,9 +128,9 @@ class BaseExportTests(unittest.TestCase):
         self.assertIn(purpose, rules)
         self.assertIn("认证归属、API 路径", rules)
         self.assertIn("[能力选择](docs/feature-selection.md)", rules)
-        self.assertIn("(docs/STATUS.md)" if flat else "(../docs/STATUS.md)", rules)
+        self.assertIn("(docs/STATUS.md)" if flat else "(../../docs/STATUS.md)", rules)
         index = read_text(service / "docs/README.md")
-        self.assertIn("(STATUS.md)" if flat else "(../../docs/STATUS.md)", index)
+        self.assertIn("(STATUS.md)" if flat else "(../../../docs/STATUS.md)", index)
         options = read_text(service / "docs/feature-selection.md")
         self.assertIn(name, options)
         self.assertIn("认证与权限", options)

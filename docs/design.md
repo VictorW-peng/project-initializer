@@ -1,7 +1,7 @@
 # `project-initializer` 设计与版本规划
 
 > [!NOTE]
-> **架构演进说明**：自重构为纯 Agent Skills 套件后，本仓已取消 Windows 双击向导（`start.bat`、`wizard.py`）和 `pip install` 包装（`pyproject.toml`），在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本）。导出全面采用黑名单排除并自动兼容统一脚本（`service.sh`/`service.ps1`）与传统脚本。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的核心设计与历史背景。
+> **架构演进说明**：自重构为纯 Agent Skills 套件后，本仓已取消 Windows 双击向导（`start.bat`、`wizard.py`）和 `pip install` 包装（`pyproject.toml`），在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本）。新建 `monorepo` 组件统一置于 `services/` 目录（继续兼容存量顶层目录项目）；导出全面采用黑名单排除并自动兼容统一脚本（`service.sh`/`service.ps1`）与传统脚本。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的核心设计与历史背景。
 
 初始化器从本地目录或 Git 分支装配项目，保持上游仓库不变。业务仓交付后应能独立开发、构建和部署，无需保留初始化工具或上游检出目录。
 
@@ -544,6 +544,7 @@ deploy/
 ### 13.1 目录与调用形态
 - **独立 `biz-*` Skills 套件**：`skills/` 下拆分为 `biz-init`（对话式建项，带选项中文介绍与序号确认表，承载共享底座 `scripts/cli.py`、`scripts/project_init/`、`assets/`）、`biz-add`、`biz-upgrade`、`biz-doctor`（后三者通过 `../biz-init/scripts/cli.py` 复用同一套确定性引擎）；仓库根目录保留 `skills/`、`docs/`、`tests/`、`.scratch/`、`README.md`、`AGENTS.md`。
 - **零安装分发**：用户将 `skills/biz-*` 四个目录并列复制或软链到 Coding Agent 全局 skills 目录即可使用。模板源配置按 `--sources` > `PROJECT_INIT_SOURCES` > `~/.project-initializer/sources.json` > `skills/biz-init/assets/sources.json` 合并。
+- **统一 `services/` 组件目录**：新建 `monorepo` 项目的各组件统一置于 `services/` 下（`services/frontend`、`services/backend`、`services/agent`、`services/algorithm`、`services/mcp`），共享目录（`scripts/`、`deploy/`、`docs/`、`standards/`）留在项目根；`replan`、`doctor`、`add`、`template-diff`、`template-sync` 与 `sync-agent-lock.cjs` 继续兼容存量顶层目录项目。
 - **解耦模板文件名与脚本布局**：独立服务与 Agent 清单改用黑名单排除（`exclude` + `common.blocked`），不再写死顶层脚本白名单；`doctor.py` 与 `dev.{ps1,sh}` 自动兼容 `service.sh`/`service.ps1` 统一入口与传统 `{start,stop,install}.sh` + `windows/*.ps1` 布局。
 - **移除双击向导**：日常创建改为对话式流程（感知空/非空工作目录 → 采集需求 → `--dry-run` 预览确认 → 执行创建），移除 `start.bat`、`wizard.py`、`package_windows.py`、`docs/quickstart.txt`、`project-init.py` 和 `pyproject.toml`。
 

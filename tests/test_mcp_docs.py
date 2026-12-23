@@ -46,7 +46,7 @@ class McpDocsTests(unittest.TestCase):
                     glossary = "docs/mcp-glossary.md" if layout == "flat" else "CONTEXT.md"
                     self.assertIn("**工具契约**", read_text(dst / glossary))
                     self.assertIn(Path(glossary).name, read_text(dst / "docs/README.md"))
-                    entry = "(onboarding.md)" if layout == "flat" else "(../mcp/docs/README.md)"
+                    entry = "(onboarding.md)" if layout == "flat" else "(../services/mcp/docs/README.md)"
                     self.assertIn(entry, read_text(root / "docs/README.md"))
                     self.assertIn("OBSERVABILITY_AUDIT_HMAC_SECRET", read_text(dst / "AGENTS.md"))
                     self.assertIn("order_limit", read_text(dst / "docs/onboarding.md"))

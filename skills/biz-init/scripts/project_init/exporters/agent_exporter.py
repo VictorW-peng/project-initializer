@@ -1,4 +1,5 @@
 """Copy only the two selected trees. No tag or upgrade baseline is implied."""
+import os
 from pathlib import Path
 
 from ..common import contract, copy_tree, read_text, resource, set_env, write_json, write_text
@@ -15,7 +16,11 @@ def export_agent(root: Path, source: Path, manifest: dict) -> None:
     renderer = ""
     if "frontend_dir" in part:
         copy_tree(source / spec["frontend"], root / part["frontend_dir"], agent=True)
-        renderer = (f"| 定制工具结果展示 | 在[前端渲染器](../../{part['frontend_dir']}/renderers/index.ts)"
+        renderer_path = Path(os.path.relpath(
+            root / part["frontend_dir"] / "renderers/index.ts",
+            dst / "docs",
+        )).as_posix()
+        renderer = (f"| 定制工具结果展示 | 在[前端渲染器]({renderer_path})"
                     "注册展示函数，核对可见字段和默认展示。 |")
     guide = read_text(resource("templates/project/business-agent.md"))
     write_text(dst / "docs/business-agent.md", guide.format(renderer=renderer))

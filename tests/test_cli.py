@@ -71,7 +71,28 @@ class CommandTests(CommandCase):
         plan = json.loads(output)
         self.assertEqual(plan["project"]["id"], "my-test")
         self.assertEqual(plan["components"]["agent"]["ports"]["http"], 12345)
+        self.assertEqual(plan["components"]["frontend"]["dir"], "services/frontend")
+        self.assertEqual(plan["components"]["backend"]["dir"], "services/backend")
+        self.assertEqual(plan["components"]["agent"]["dir"], "services/agent")
+        self.assertEqual(plan["components"]["agent"]["frontend_dir"], "services/frontend/src/modules/agent")
         self.assertEqual(list(self.work.iterdir()), [config])
+
+    def test_mixed_legacy_and_services_dirs_rejected(self):
+        legacy = project_plan(self.root, "legacy", "java-react", services_dir="")
+        legacy["sources"]["repos"] = {
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": None},
+        }
+        expanded = assembly.additional_plan(legacy, "agent", None)
+        self.assertEqual(expanded["components"]["agent"]["dir"], "agent")
+        self.assertEqual(expanded["components"]["agent"]["frontend_dir"], "frontend/src/modules/agent")
+        mixed = project_plan(self.root, "mixed", "java-react", ["agent"])
+        mixed["components"]["agent"]["dir"] = "agent"
+        mixed["sources"]["repos"] = {
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": None},
+            "agent": {"mode": "local", "ref": "main", "url": "https://example.invalid/agent.git", "commit": None},
+        }
+        write_json(self.root / MANIFEST, mixed)
+        self.cli("doctor", self.root, ok=False)
 
     def test_interactive_cancel(self):
         with patch("builtins.input", side_effect=[str(self.root), "example", "none", "agent", "", "n"]):
@@ -169,7 +190,7 @@ class IntegrationTests(CommandCase):
         self.assertIn("check.ps1", output)
         self.assertIn("$setup-matt-pocock-skills", output)
         for path in (".scratch", "docs/agents", "GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "CONTEXT.md",
-                     "mcp/docs/agents", "mcp/docs/adr", "mcp/docs/initialization.md"):
+                     "services/mcp/docs/agents", "services/mcp/docs/adr", "services/mcp/docs/initialization.md"):
             self.assertFalse((self.root / path).exists(), path)
         for doc in self.root.rglob("AGENTS.md"):
             self.assertNotRegex(read_text(doc), r"## Agent skills|docs/agents/|\.scratch/<", str(doc))
@@ -183,9 +204,9 @@ class IntegrationTests(CommandCase):
                 with self.subTest(base=base, caps=caps, flat=flat):
                     self.root = self.work / f"{base}-{''.join(caps)}-{flat}"
                     self.create(base, *caps, flat=flat)
-                    self.assertTrue((self.root / ('.' if flat else (caps or ['backend'])[0]) / 'tests').is_dir())
+                    self.assertTrue((self.root / ('.' if flat else 'services/' + (caps or ['backend'])[0]) / 'tests').is_dir())
                     if caps == ["agent"]:
-                        service = self.root if flat else self.root / "agent"
+                        service = self.root if flat else self.root / "services/agent"
                         guide = read_text(service / "docs/business-agent.md")
                         self.assertIn("app/business/agent.py", guide)
                         self.assertNotIn("renderers/", guide)
@@ -197,7 +218,7 @@ class IntegrationTests(CommandCase):
                         git(self.root, "add", "-f", str(private))
                         self.cli("doctor", self.root, ok=False)
                     if caps == ["mcp"]:
-                        service = self.root if flat else self.root / "mcp"
+                        service = self.root if flat else self.root / "services/mcp"
                         env = service / ".env.local"
                         self.assertIn("APP_SERVICE_VERSION=0.2.0", read_text(env))
                         env.write_text("APP_SERVICE_VERSION=wrong\n")
@@ -205,11 +226,11 @@ class IntegrationTests(CommandCase):
 
     def test_combined_services(self):
         self.create("python-service", "algorithm")
-        (self.root / "backend/.env.local").unlink()
-        (self.root / "algorithm/.env.test").unlink()
+        (self.root / "services/backend/.env.local").unlink()
+        (self.root / "services/algorithm/.env.test").unlink()
         report = self.cli("doctor", self.root, ok=False).replace("\\", "/")
-        self.assertIn("backend/.env.local", report)
-        self.assertIn("algorithm/.env.test", report)
+        self.assertIn("services/backend/.env.local", report)
+        self.assertIn("services/algorithm/.env.test", report)
         self.assertNotIn("项目检查失败", report)
         self.root = self.work / "pair"
         self.create("none", "agent", "mcp")
@@ -224,18 +245,18 @@ class IntegrationTests(CommandCase):
             self.assertIn(f"保留已修改的 {path}", output)
             self.assertEqual((self.root / path).read_bytes(), b"# Team documentation\r\n")
         rules = read_text(self.root / "AGENTS.md")
-        self.assertIn("(mcp/AGENTS.md)", rules)
+        self.assertIn("(services/mcp/AGENTS.md)", rules)
         self.assertIn("(standards/README.md)", rules)
         self.assertNotIn("## Agent skills", rules)
         self.cli("doctor", self.root)
 
     def test_python_host(self):
         self.create("python-react")
-        self.assertFalse((self.root / "frontend/src/modules/agent").exists())
-        self.assertIn("backend/src/app/bootstrap/", read_text(self.root / "AGENTS.md"))
+        self.assertFalse((self.root / "services/frontend/src/modules/agent").exists())
+        self.assertIn("services/backend/src/app/bootstrap/", read_text(self.root / "AGENTS.md"))
         (self.root / "docs/development.md").unlink()
         self.assertIn("development.md", self.cli("doctor", self.root, ok=False))
-        rules = self.root / "frontend/AGENTS.md"
+        rules = self.root / "services/frontend/AGENTS.md"
         rules.write_text(read_text(rules) + "\n[broken](../standards/missing.md)\n", encoding="utf-8")
         self.cli("doctor", self.root, ok=False)
 
@@ -251,8 +272,8 @@ class IntegrationTests(CommandCase):
                     self.assertEqual(read_json(self.root / MANIFEST)["wiring"]["agent_lock"],
                                      {"dependency": "react-markdown", "version": "10.1.0"})
                     self.assertIn(path + "api/agent/", read_text(self.root / "deploy/nginx/default.conf"))
-                    self.assertIn("AGENT_PROXY_TARGET=http://127.0.0.1:15073", read_text(self.root / "frontend/.env.test"))
-                    (self.root / "frontend/src/modules/AgentRoute.tsx").unlink()
+                    self.assertIn("AGENT_PROXY_TARGET=http://127.0.0.1:15073", read_text(self.root / "services/frontend/.env.test"))
+                    (self.root / "services/frontend/src/modules/AgentRoute.tsx").unlink()
                     self.cli("doctor", self.root, ok=False)
 
     def test_incremental(self):
@@ -260,13 +281,13 @@ class IntegrationTests(CommandCase):
                                      "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_EMAIL": "test@example.invalid"}):
             self.create("java-react", commit=True)
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
-        business = self.root / "backend/extra.md"
+        business = self.root / "services/backend/extra.md"
         business.write_text("keep me")
         cfg = self.root / "deploy/compose.yaml"
         original = cfg.read_bytes()
         cfg.write_bytes(original + b"# custom")
         self.cli("add", "agent", "--target", self.root, ok=False)
-        self.assertFalse((self.root / "agent").exists())
+        self.assertFalse((self.root / "services/agent").exists())
         cfg.write_bytes(original)
         # Simulate the post-initialization skill and the team's edits, without a triage installation.
         rules = self.root / "AGENTS.md"
@@ -289,14 +310,14 @@ class IntegrationTests(CommandCase):
             self.assertFalse((self.root / "docs/agents/triage-labels.md").exists())
             self.assertFalse((self.root / ".scratch/.gitkeep").exists())
             self.assertIn(f"| {cap} |", read_text(self.root / "README.md"))
-            self.assertIn(f"../{cap}/docs/", read_text(self.root / "docs/README.md"))
+            self.assertIn(f"../services/{cap}/docs/", read_text(self.root / "docs/README.md"))
             self.assertEqual(business.read_text(), "keep me")
             self.cli("add", cap, "--target", self.root, ok=False)
         self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), "1")
-        self.assertIn("renderers/index.ts", read_text(self.root / "agent/docs/business-agent.md"))
+        self.assertIn("renderers/index.ts", read_text(self.root / "services/agent/docs/business-agent.md"))
 
     def test_legacy_project_stays_legacy(self):
-        plan = project_plan(self.root, "orders", "java-react", version="2.3.4")
+        plan = project_plan(self.root, "orders", "java-react", version="2.3.4", services_dir="")
         del plan["initializer"]
         assembly.create(self.root, plan, configuration(None), no_commit=True)
         self.cli("doctor", self.root)
@@ -321,7 +342,7 @@ class IntegrationTests(CommandCase):
         self.assertIn("scripts/dev.sh", self.cli("doctor", self.root, ok=False))
         dev.write_text(content + "# team edit\n", encoding="utf-8")
         self.assertIn("dev.sh", self.cli("add", "mcp", "--target", self.root, ok=False))
-        self.assertFalse((self.root / "mcp").exists())
+        self.assertFalse((self.root / "services/mcp").exists())
         self.assertEqual(read_json(self.root / MANIFEST), plan)
         (self.root / "scripts/check.ps1").unlink()
         self.assertIn("check.ps1", self.cli("doctor", self.root, ok=False))
@@ -375,6 +396,6 @@ class IntegrationTests(CommandCase):
         config = self.work / "sources.json"
         write_json(config, {"agent": {"local_path": "plain"}, "app": {"local_path": "missing"}})
         self.create("none", "agent", overrides=("--sources", config))
-        self.assertFalse((self.root / "agent/.env.local").exists())
-        self.assertFalse((self.root / "agent/app/.env.private").exists())
+        self.assertFalse((self.root / "services/agent/.env.local").exists())
+        self.assertFalse((self.root / "services/agent/app/.env.private").exists())
         self.assertIsNone(read_json(self.root / MANIFEST)["sources"]["repos"]["agent"]["commit"])

@@ -38,7 +38,7 @@ class LockSyncTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "业务 项目"
-        self.front = self.root / "frontend"
+        self.front = self.root / "services/frontend"
         self.front.mkdir(parents=True)
         self.calls = self.root / "calls"
         self.lock = self.front / "package-lock.json"
@@ -63,7 +63,7 @@ class LockSyncTests(unittest.TestCase):
                        env=dict(os.environ))
 
     def commit_lock(self):
-        self.git("add", "frontend/package-lock.json")
+        self.git("add", "services/frontend/package-lock.json")
         self.git("commit", "-qm", "test: initial lock")
 
     def sync(self, mode="ok", ok=True):
@@ -109,9 +109,26 @@ class LockSyncTests(unittest.TestCase):
         self.commit_lock()
         self.lock.write_bytes(self.lock.read_bytes() + b" ")
         self.assertIn("未提交", self.sync(ok=False).stderr)
-        self.git("add", "frontend/package-lock.json")
+        self.git("add", "services/frontend/package-lock.json")
         self.assertIn("未提交", self.sync(ok=False).stderr)
         self.assertFalse(self.calls.exists())
+
+    def test_legacy_top_level_frontend_manifest_resolution(self):
+        legacy_front = self.root / "frontend"
+        legacy_front.mkdir()
+        shutil.copyfile(self.package, legacy_front / "package.json")
+        shutil.copyfile(self.lock, legacy_front / "package-lock.json")
+        shutil.copyfile(self.front / ".npmrc", legacy_front / ".npmrc")
+        self.git("add", "frontend/package-lock.json")
+        self.git("commit", "-qm", "test: legacy lock")
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                   NPM_CONFIG_REGISTRY="https://unused.invalid/", NPM_CONFIG_OFFLINE="true",
+                   CALLS=str(self.calls), MODE="ok")
+        result = subprocess.run(["node", HELPER], cwd=legacy_front, env=env,
+                                capture_output=True, encoding="utf8", timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lock = json.loads((legacy_front / "package-lock.json").read_bytes())
+        self.assertEqual(lock["packages"]["node_modules/react-markdown"]["version"], "10.1.0")
 
     def test_unrelated_dependency_change_and_absent_marker(self):
         self.commit_lock()

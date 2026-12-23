@@ -1,4 +1,5 @@
 """Keep application development contracts without inheriting template decisions."""
+import os
 from pathlib import Path
 
 from ..common import read_text, write_text
@@ -13,16 +14,19 @@ def _section(text: str, start: str, end: str | None = None) -> str:
     return text[first:last]
 
 
-def _java_docs(root: Path, name: str) -> None:
+def _java_docs(root: Path, name: str, backend_dir: str, frontend_dir: str) -> None:
     guide = root / "docs/development.md"
     text = read_text(guide)
     # The derivation guide and its release history belong to the upstream repository.
     intro = _section(text, "## 读取顺序", "## 使用前的能力选择")
-    intro = intro.replace("../../standards/", "../standards/")
+    intro = intro.replace("../../standards/", "../standards/").replace("](../backend/", f"](../{backend_dir}/")
+    facts = (_section(text, "## 项目事实")
+             .replace("](../backend/", f"](../{backend_dir}/")
+             .replace("frontend/src/modules/", f"{frontend_dir}/src/modules/")
+             .replace("backend/docs/database/", f"{backend_dir}/docs/database/"))
     write_text(guide, "# 业务开发指南\n\n" + intro +
                "调整平台能力前查阅[能力选配](feature-selection.md)，复用已确认的决定，"
-               "只补问新增或冲突项。配置默认值不能代替业务决定。\n\n"
-               + _section(text, "## 项目事实"))
+               "只补问新增或冲突项。配置默认值不能代替业务决定。\n\n" + facts)
 
     selection = root / "docs/feature-selection.md"
     text = read_text(selection)
@@ -35,57 +39,73 @@ def _java_docs(root: Path, name: str) -> None:
                + options + "\n\n## 保留的约束\n\n"
                "- 保留认证、会话、权限、参数校验、统一错误、审计、请求追踪、健康检查和事务。\n"
                "- 分别记录配置关闭、构建排除和源码裁剪。隐藏菜单不能代替接口鉴权。\n"
-               "- 数据库变更交 DBA。切换缓存前验证并发、多实例和容量，详见[缓存说明](../backend/docs/operations/cache.md)。\n")
+               f"- 数据库变更交 DBA。切换缓存前验证并发、多实例和容量，详见[缓存说明](../{backend_dir}/docs/operations/cache.md)。\n")
 
-    for file in ("backend/AGENTS.md", "backend/docs/development.md", "backend/platform-business/AGENTS.md",
-                 "backend/platform-business/README.md", "frontend/AGENTS.md",
-                 "frontend/docs/templates/business-module-blueprint.md"):
+    for file in (f"{backend_dir}/AGENTS.md", f"{backend_dir}/docs/development.md",
+                 f"{backend_dir}/platform-business/AGENTS.md", f"{backend_dir}/platform-business/README.md",
+                 f"{frontend_dir}/AGENTS.md", f"{frontend_dir}/docs/templates/business-module-blueprint.md"):
         path = root / file
-        write_text(path, read_text(path).replace("java-react-template/", "")
+        write_text(path, read_text(path)
+                   .replace("java-react-template/backend/", f"{backend_dir}/")
+                   .replace("java-react-template/frontend/", f"{frontend_dir}/")
+                   .replace("java-react-template/", "")
                    .replace("派生项目必须使用唯一 ID", "应用 ID 必须唯一"))
-    index = root / "backend/docs/README.md"
+    index = root / backend_dir / "docs/README.md"
+    docs_status = Path(os.path.relpath(root / "docs/STATUS.md", index.parent)).as_posix()
     write_text(index, read_text(index).replace("java-react-template-backend.jar", f"{name}.jar")
+               .replace("](../../docs/STATUS.md)", f"]({docs_status})")
                .replace("仓库外层 standards", "项目根目录 standards"))
-    cache = root / "backend/docs/operations/cache.md"
+    cache = root / backend_dir / "docs/operations/cache.md"
     write_text(cache, read_text(cache).replace("app-service-platform-java:<APP_ENV>:", f"{name}:<APP_ENV>:"))
 
 
-def _python_docs(root: Path, name: str) -> None:
+def _python_docs(root: Path, name: str, backend_dir: str, frontend_dir: str) -> None:
     guide = root / "docs/development.md"
     text = read_text(guide)
     # Keep the project tools and acceptance criteria, omit reusable prompt examples.
-    tools = _section(text, "## 1. 开始工作的读取顺序", "## 3. 通用主提示词")
-    tools = tools.replace("不得连接 134、", "不得连接远程服务器、")
-    checks = _section(text, "## 5. 需求最小信息")
-    checks = checks.replace("## 5.", "## 3.").replace("## 6.", "## 4.")
+    tools = (_section(text, "## 1. 开始工作的读取顺序", "## 3. 通用主提示词")
+             .replace("不得连接 134、", "不得连接远程服务器、")
+             .replace("frontend/src/modules/", f"{frontend_dir}/src/modules/")
+             .replace("frontend/src/generated/api/", f"{frontend_dir}/src/generated/api/")
+             .replace("backend/docs/database/", f"{backend_dir}/docs/database/")
+             .replace("\ncd frontend\n", f"\ncd {frontend_dir}\n"))
+    checks = (_section(text, "## 5. 需求最小信息")
+              .replace("## 5.", "## 3.").replace("## 6.", "## 4.")
+              .replace("frontend/src/modules/", f"{frontend_dir}/src/modules/")
+              .replace("frontend/src/generated/api/", f"{frontend_dir}/src/generated/api/")
+              .replace("backend/docs/database/", f"{backend_dir}/docs/database/"))
     write_text(guide, "# 业务开发指南\n\n"
                "先确认接口、权限、数据和验收条件，为行为变化补测试。后端沿用 "
                "`API → AppState → Repository/Service → Database` 分层，"
-               "`backend/src/app/bootstrap/` 是唯一装配入口。兼顾 PostgreSQL 与 Oracle，"
-               "遵循[双数据库兼容标准](../backend/docs/standards/database-compatibility-standard.md)。\n\n"
-               "以 FastAPI OpenAPI 为准，同步生成类型后再开发 `frontend/src/modules/<feature>/`。"
+               f"`{backend_dir}/src/app/bootstrap/` 是唯一装配入口。兼顾 PostgreSQL 与 Oracle，"
+               f"遵循[双数据库兼容标准](../{backend_dir}/docs/standards/database-compatibility-standard.md)。\n\n"
+               f"以 FastAPI OpenAPI 为准，同步生成类型后再开发 `{frontend_dir}/src/modules/<feature>/`。"
                "前端通过 runtime hook 使用 `apiClient`，联动检查 `PUBLIC_PATH`、"
                "`api.baseUrl`、`APP__API_PREFIX` 和代理路径。\n\n"
                + tools + checks)
-    backend = root / "backend/docs/guide.md"
+    backend = root / backend_dir / "docs/guide.md"
     write_text(backend, read_text(backend).replace("# Python React Template 后端", f"# {name} 后端")
                .replace("企业应用脚手架源码", "企业应用源码")
                .replace("两栈整合后的交付（2026-10-18）", "独立构建与交付")
                .replace("保留原 publish.sh", "使用 publish.sh").replace("仍沿用原版 Linux", "面向 Linux"))
+    for agents_dir in (backend_dir, frontend_dir):
+        agents_file = root / agents_dir / "AGENTS.md"
+        root_agents = Path(os.path.relpath(root / "AGENTS.md", agents_file.parent)).as_posix()
+        write_text(agents_file, read_text(agents_file).replace("](../AGENTS.md)", f"]({root_agents})"))
 
 
-def web_docs(root: Path, template: str, project_id: str) -> None:
+def web_docs(root: Path, template: str, project_id: str, backend_dir: str = "backend", frontend_dir: str = "frontend") -> None:
     java = template == "java-react"
-    front = root / "frontend"
+    front = root / frontend_dir
     guide = front / "docs/guide.md"
     text = read_text(guide)
     if java:
-        _java_docs(root, f"{project_id}-backend")
+        _java_docs(root, f"{project_id}-backend", backend_dir, frontend_dir)
         text = text.replace("旧模板的 `/embed` 与 `/app/integrations` 不再注册", "`/embed` 与 `/app/integrations` 不注册")
         text = text.replace("原 publish.sh 已移除。", "").replace("或此次升级存储规则", "")
         text = text.replace("APP_ENV（local/production）", "APP_ENV（local/test/production）")
     else:
-        _python_docs(root, f"{project_id}-backend")
+        _python_docs(root, f"{project_id}-backend", backend_dir, frontend_dir)
         text = text.replace("应用子路径与独立交付（2026-10-18）", "应用子路径与独立交付")
         text = text.replace("；Java 前端另用 8001。两个真实部署目录需分别设置应用根与后端端口。代码整合不改变原版界面与权限模型。", "。")
         text = text.replace("保留原 publish.sh", "使用 publish.sh").replace("企业应用脚手架源码", "企业应用源码")
@@ -98,9 +118,9 @@ def web_docs(root: Path, template: str, project_id: str) -> None:
     write_text(windows, read_text(windows).replace("Python 前端保留 runtime-config.json，Java 前端保持构建时配置。", config))
 
 
-def service_docs(dest: Path, spec: dict, name: str, flat: bool) -> None:
-    status = "docs/STATUS.md" if flat else "../docs/STATUS.md"
-    docs_status = "STATUS.md" if flat else "../../docs/STATUS.md"
+def service_docs(root: Path, dest: Path, spec: dict, name: str) -> None:
+    status = Path(os.path.relpath(root / "docs/STATUS.md", dest)).as_posix()
+    docs_status = Path(os.path.relpath(root / "docs/STATUS.md", dest / "docs")).as_posix()
     readme = dest / "README.md"
     text = read_text(readme)
     text = text.replace("- [初始化新项目](docs/initialization.md)\n", "")

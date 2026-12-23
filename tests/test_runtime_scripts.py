@@ -113,7 +113,7 @@ class ScriptTests(unittest.TestCase):
             ports = [s.server_port for s in servers] + [reserved.getsockname()[1]]
             for role, port in zip(("frontend", "backend", "algorithm"), ports):
                 self.plan["components"][role]["ports"]["http"] = port
-                (self.root / role).mkdir()
+                (self.root / self.plan["components"][role]["dir"]).mkdir(parents=True, exist_ok=True)
             self.native("agent", "status", "Write-Output Stopped", "echo Stopped\n")
             render(self.root, self.plan)
             out = self.invoke("dev", "status", SELECT, "frontend,backend,agent,algorithm")

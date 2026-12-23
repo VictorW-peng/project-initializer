@@ -379,7 +379,8 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
             f"检测到新增迁移文件：{', '.join(migration_additions)}，请先在测试/副本数据库演练迁移。"
         )
     if manifest["wiring"].get("agent") and role == "agent" and frontend_changed:
-        warnings.append("Agent 前端模块有变更，请同步核对 frontend/package.json、依赖锁及 AgentRoute.tsx 接线。")
+        front_dir = manifest["components"].get("frontend", {}).get("dir", "frontend")
+        warnings.append(f"Agent 前端模块有变更，请同步核对 {front_dir}/package.json、依赖锁及 AgentRoute.tsx 接线。")
 
     result = {
         "schema_version": 1,

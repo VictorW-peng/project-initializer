@@ -200,10 +200,17 @@ def export_base(root: Path, source: Path, manifest: dict, role: str) -> None:
     template = spec["id"]
     web = template.endswith("-react")
     dest = root / component["dir"]
-    copy_tree(
-        source / spec["source_subdir"], root if web else dest,
-        spec.get("include"), exclude=tuple(spec.get("exclude", ())),
-    )
+    src_root = source / spec["source_subdir"]
+    exclude = tuple(spec.get("exclude", ()))
+    if web:
+        frontend = manifest["components"]["frontend"]
+        copy_tree(src_root / "backend", dest, exclude=exclude)
+        copy_tree(src_root / "frontend", root / frontend["dir"], exclude=exclude)
+        extra_docs = [item for item in spec.get("include", ()) if item not in ("backend", "frontend")]
+        if extra_docs:
+            copy_tree(src_root, root, extra_docs, exclude=exclude)
+    else:
+        copy_tree(src_root, dest, spec.get("include"), exclude=exclude)
 
     port = component["ports"]["http"]
     env = {spec["port_key"]: port}
@@ -212,11 +219,11 @@ def export_base(root: Path, source: Path, manifest: dict, role: str) -> None:
     files = ["windows/project.ps1", "start.sh", "scripts/linux/project.sh", "scripts/windows/project.ps1"]
     if web:
         frontend = manifest["components"]["frontend"]
-        web_docs(root, template, project["id"])
+        web_docs(root, template, project["id"], component["dir"], frontend["dir"])
         _ports(root / "docs/development.md", {spec["original_port"]: port})
         _frontend(root / frontend["dir"], spec, project, frontend["ports"]["http"], port)
     else:
-        service_docs(dest, spec, name, dest == root)
+        service_docs(root, dest, spec, name)
         files.extend(["restart.sh", "README.md", "docs/operations.md"])
     files.append({
         "java-react": "platform-server/src/main/resources/application.yml",

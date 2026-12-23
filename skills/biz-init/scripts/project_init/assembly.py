@@ -117,12 +117,12 @@ def safe_target(root, relative):
     return current
 
 
-def prepare_host(root, stage, originals):
+def prepare_host(root, stage, originals, frontend_dir):
     """Only the files touched by wiring are inputs. No caches or personal files."""
     names = [wiring.ROUTES, wiring.TOKENS, wiring.VITE, wiring.STYLELINT, *wiring.GUARDS,
              *wiring.ENVS, "package.json", "src/app/routes/route-constants.ts"]
     for name in names:
-        rel = Path("frontend") / name
+        rel = Path(frontend_dir) / name
         originals[rel] = safe_target(root, rel).read_bytes()
         (stage / rel).parent.mkdir(parents=True, exist_ok=True)
         (stage / rel).write_bytes(originals[rel])
@@ -136,7 +136,7 @@ def changes(root, work, old, manifest, capability, sources):
         if path and safe_target(root, Path(path)).exists():
             raise ValueError(f"组件目录已存在 {path}")
     if part.get("frontend_dir"):
-        prepare_host(root, stage, originals)
+        prepare_host(root, stage, originals, manifest["components"]["frontend"]["dir"])
     if old["standards"]:
         write_text(previous / "standards/README.md", standards.index(old["standards"]))
     export(stage, manifest, sources, [capability], old["standards"])

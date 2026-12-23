@@ -35,7 +35,7 @@ done
 
 ## 日常使用
 
-1. **新建项目（`/biz-init`）**：新建空工作目录并用 Coding Agent 打开，调用 `biz-init`，按带序号的配置表确认项目类型、扩展能力和端口即可完成初始化。
+1. **新建项目（`/biz-init`）**：新建空工作目录并用 Coding Agent 打开，调用 `biz-init`，按带序号的配置表确认项目类型、扩展能力和端口即可完成初始化（默认 `monorepo` 布局下各组件统一置于 `services/` 目录，兼容存量顶层目录项目）。
 2. **追加能力（`/biz-add`）**：打开已有单仓业务项目，调用 `biz-add` 追加 `agent`、`algorithm` 或 `mcp`。
 3. **模板升级（`/biz-upgrade`）**：打开已有业务项目，调用 `biz-upgrade` 先输出含影响面、框架沉淀检查与回归清单的决策单到 `docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 项目可指定 `.scratch/...`），再从「暂不升级 / 先沉淀再升级 / 按新版模板对齐升级」中选择出口。
 4. **离线体检（`/biz-doctor`）**：打开业务项目，调用 `biz-doctor` 执行离线静态检查。

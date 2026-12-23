@@ -43,18 +43,21 @@ def _git_files(root: Path, components: dict) -> None:
 def _status(components: dict, base: str, legacy: bool) -> str:
     tasks = []
     if not legacy:
-        backend = components.get("backend", {}).get("template")
+        backend_part = components.get("backend", {})
+        backend = backend_part.get("template")
+        backend_dir = backend_part.get("dir", "backend")
         if backend == "java-react":
             tasks.append("准备 PostgreSQL 和所选缓存（默认 Redis）。请由 DBA 按 "
-                         "[数据库说明](../backend/docs/database/README.md) 初始化新库。"
-                         "本机连接和令牌覆盖放在 `backend/.env.local.local`。")
+                         f"[数据库说明](../{backend_dir}/docs/database/README.md) 初始化新库。"
+                         f"本机连接和令牌覆盖放在 `{backend_dir}/.env.local.local`。")
         elif backend == "python-react":
-            tasks.append("按[后端指南](../backend/docs/guide.md)配置数据库和认证，由 DBA 准备所需表结构。")
+            tasks.append(f"按[后端指南](../{backend_dir}/docs/guide.md)配置数据库和认证，由 DBA 准备所需表结构。")
     if "frontend" in components and "agent" in components:
+        front_dir = components["frontend"]["dir"]
         tasks.extend([
-            ("在 `frontend/` 执行一次 `npm install`，同步并提交含 `react-markdown` 的 `package-lock.json`。"
+            (f"在 `{front_dir}/` 执行一次 `npm install`，同步并提交含 `react-markdown` 的 `package-lock.json`。"
              if legacy else "首次运行 `.\\scripts\\install.ps1 -Services frontend` 或 "
-             "`bash scripts/install.sh --services frontend` 后，审阅并提交 `frontend/package-lock.json` 的 "
+             f"`bash scripts/install.sh --services frontend` 后，审阅并提交 `{front_dir}/package-lock.json` 的 "
              "`react-markdown` 依赖变更。"),
             "正式认证接入后补齐跨标签页登录态变更通知，并验证聊天身份重置。",
             "若生产构建触发 `check-bundle-budget.mjs` 告警，检查分包并评估体积预算。",
@@ -89,12 +92,13 @@ def _navigation(components: dict, standards: list[str]) -> tuple[str, str, str]:
         links.append("[公共工程规范](../standards/README.md)")
         constraints.append("- 按所用技术栈查阅[公共工程规范](standards/README.md)，组件规则说明具体适用范围。")
     if "frontend" in components:
+        backend_dir = components["backend"]["dir"]
         links.append("[跨组件开发指南](development.md)")
         if components["backend"]["template"] == "java-react":
             links.append("[应用能力选择](feature-selection.md)")
-            constraints.append("- Java 业务代码放在 `backend/platform-business/`。修改接口时核对权限码、OpenAPI 快照和前端映射。")
+            constraints.append(f"- Java 业务代码放在 `{backend_dir}/platform-business/`。修改接口时核对权限码、OpenAPI 快照和前端映射。")
         else:
-            constraints.append("- Python 后端的装配入口为 `backend/src/app/bootstrap/`。以 FastAPI OpenAPI 为准，同步前端类型。")
+            constraints.append(f"- Python 后端的装配入口为 `{backend_dir}/src/app/bootstrap/`。以 FastAPI OpenAPI 为准，同步前端类型。")
         constraints.append("- 开发前阅读[跨组件开发指南](docs/development.md)。前端沿用宿主的请求和认证机制。")
 
     for role, part in components.items():
