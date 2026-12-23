@@ -168,6 +168,58 @@ class CommandTests(CommandCase):
         self.assertEqual(preview["source_mode"], "local")
         self.assertEqual(preview["sources"]["repos"]["agent"]["url"], "https://git.internal.example/agent.git")
 
+    def test_sources_local_path_expands_tilde(self):
+        override = self.work / "tilde-sources.json"
+        write_json(override, {"mcp": {"local_path": "~/custom-mcp-template"}})
+        info = json.loads(self.cli("sources", "--sources", override))
+        self.assertEqual(Path(info["repos"]["mcp"]["local_path"]), (Path.home() / "custom-mcp-template").resolve())
+
+    def test_add_mcp_standards_only_allows_advanced_app_commit(self):
+        app_repo = self.work / "app-repo"
+        mcp_repo = self.work / "mcp-repo"
+        for repo in (app_repo, mcp_repo):
+            repo.mkdir()
+            git(repo, "init", "-q", "-b", "main")
+        env = {
+            "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        (app_repo / "standards/java").mkdir(parents=True)
+        (app_repo / "standards/python").mkdir(parents=True)
+        (app_repo / "standards/templates").mkdir(parents=True)
+        (app_repo / "standards/java/a.md").write_text("# java\n", encoding="utf-8")
+        (app_repo / "standards/python/p.md").write_text("# python\n", encoding="utf-8")
+        (app_repo / "standards/templates/service-feature-design.md").write_text("# design\n", encoding="utf-8")
+        with patch.dict(os.environ, env):
+            git(app_repo, "add", "-A")
+            git(app_repo, "commit", "-q", "-m", "v1")
+            app_v1 = git(app_repo, "rev-parse", "HEAD")
+            (app_repo / "standards/python/p.md").write_text("# python v2\n", encoding="utf-8")
+            git(app_repo, "add", "-A")
+            git(app_repo, "commit", "-q", "-m", "v2")
+            (mcp_repo / "backend").mkdir()
+            (mcp_repo / "backend/template.json").write_text('{"name":"mcp-service-template","version":"0.2.0"}\n', encoding="utf-8")
+            git(mcp_repo, "add", "-A")
+            git(mcp_repo, "commit", "-q", "-m", "mcp v1")
+            mcp_v1 = git(mcp_repo, "rev-parse", "HEAD")
+
+        old = project_plan(self.root, "demo", "java-react", source_mode="local")
+        old["sources"]["repos"] = {
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": app_v1},
+        }
+        for role in ("frontend", "backend"):
+            old["components"][role]["source_commit"] = app_v1
+        manifest = assembly.additional_plan(old, "mcp", None)
+        configs = {
+            "app": {"url": "https://example.invalid/app.git", "ref": "main", "local_path": app_repo},
+            "mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": mcp_repo},
+        }
+        from project_init.source import resolve
+        resolved = resolve(manifest, ["mcp"], configs, self.work / "stage", "local", old_standards=old["standards"])
+        self.assertEqual(manifest["sources"]["repos"]["app"]["commit"], app_v1)
+        self.assertEqual(manifest["components"]["mcp"]["source_commit"], mcp_v1)
+        self.assertTrue((resolved["app"] / "standards/python/p.md").is_file())
+
 
 @unittest.skipUnless(all(c["local_path"].is_dir() for c in configuration(None).values()), "需要三个本地模板源")
 class IntegrationTests(CommandCase):

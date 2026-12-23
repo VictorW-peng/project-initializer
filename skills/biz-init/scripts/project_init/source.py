@@ -41,7 +41,8 @@ def _merge_sources(configs, file):
             path = update["local_path"]
             if not isinstance(path, str) or not path.strip():
                 raise ValueError(f"{file.name} 中的 {key}.local_path 应为非空路径")
-            update["local_path"] = Path(os.path.abspath(file.parent / path))
+            expanded = Path(path).expanduser()
+            update["local_path"] = Path(os.path.abspath(expanded if expanded.is_absolute() else file.parent / expanded))
         configs.setdefault(key, {}).update(update)
     return mode
 
@@ -121,9 +122,12 @@ def public_url(url):
     raise ValueError("请指定 HTTPS、Git、SSH URL 或本地 Git 仓路径")
 
 
-def required(manifest, roles):
+def required(manifest, roles, old_standards=()):
     keys = {contract(manifest["components"][r]["template"])["source_repo"] for r in roles}
-    if any(contract(manifest["components"][r]["template"])["standards"] for r in roles):
+    needed = set()
+    for r in roles:
+        needed.update(contract(manifest["components"][r]["template"])["standards"])
+    if needed - set(old_standards):
         keys.add("app")
     return sorted(keys)
 
@@ -215,11 +219,12 @@ def resolve_revisions(repo_key: str, revisions: dict[str, str], configs: dict, w
     return trees, shas, {"repo": repo_key, "mode": mode, "url": shared}
 
 
-def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan=False):
+def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan=False, old_standards=()):
     """With work=None perform a read-only local plan, never clone or export."""
     results = {}
     repos = manifest["sources"]["repos"]
-    for key in required(manifest, roles):
+    component_keys = {contract(manifest["components"][role]["template"])["source_repo"] for role in roles}
+    for key in required(manifest, roles, old_standards=old_standards):
         config = configs[key]
         url, ref = config["url"], config["ref"]
         shared = public_url(url)
@@ -227,44 +232,51 @@ def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan
             raise ValueError(f"无效来源 ref {key}")
         revision = None
         if mode == "local" or work is not None:
-            if mode == "git":
-                repo = work / ("clone-" + key)
-                git(None, "clone", "--quiet", "--depth", "1", "--branch", ref, "--", url, str(repo))
-            else:
-                repo = config["local_path"].resolve()
-            if not repo.is_dir():
-                raise ValueError(f"缺少 {key} 源目录 {repo}，请用 --sources 配置")
             paths = {contract(manifest["components"][role]["template"])["source_subdir"]
                      for role in roles if contract(manifest["components"][role]["template"])["source_repo"] == key}
             if key == "app":
                 paths.add("standards")
             if key == "agent" and manifest["wiring"]["agent"]:
                 paths.add("frontend-module")
-            if (repo / ".git").exists():
-                if use_local_plan and key in repos:
-                    # Archive the exact commit the user approved, even if HEAD moved.
-                    revision = repos[key]["commit"]
-                    if not revision:
-                        raise ValueError(f"{key} 的来源类型已变化，请重新预览")
-                else:
-                    revision = git(repo, "rev-parse", "--verify", "HEAD")
-                    if mode == "local":
+            if mode == "git":
+                repo = work / ("clone-" + key)
+                revision = _resolve_git_revisions(repo, url, {"target": ref})["target"]
+                tree = work / ("tree-" + key)
+                snapshot(repo, revision, tree, sorted(paths), agent=(key == "agent"))
+                repo = tree
+            else:
+                repo = config["local_path"].resolve()
+                if not repo.is_dir():
+                    raise ValueError(f"缺少 {key} 源目录 {repo}，请用 --sources 配置")
+                if (repo / ".git").exists():
+                    if use_local_plan and key in repos:
+                        # Archive the exact commit the user approved, even if HEAD moved.
+                        revision = repos[key]["commit"]
+                        if not revision:
+                            raise ValueError(f"{key} 的来源类型已变化，请重新预览")
+                    elif key not in component_keys and key in repos and repos[key].get("commit"):
+                        try:
+                            revision = git(repo, "rev-parse", "--verify", f"{repos[key]['commit']}^{{commit}}")
+                        except ValueError:
+                            revision = git(repo, "rev-parse", "--verify", "HEAD")
+                    else:
+                        revision = git(repo, "rev-parse", "--verify", "HEAD")
                         ref = git(repo, "branch", "--show-current") or "HEAD"
                         if git(repo, "status", "--porcelain"):
                             print(f"WARNING {key} 存在未提交改动，仅导出 HEAD", file=sys.stderr)
-                if work is not None:
-                    tree = work / ("tree-" + key)
-                    snapshot(repo, revision, tree, sorted(paths))
-                    repo = tree
-            else:
-                ref = "directory"
+                    if work is not None:
+                        tree = work / ("tree-" + key)
+                        snapshot(repo, revision, tree, sorted(paths), agent=(key == "agent"))
+                        repo = tree
+                else:
+                    ref = "directory"
             for subdir in paths:
                 check_path(repo / subdir)
                 if not (repo / subdir).is_dir():
                     raise ValueError(f"缺少 {key} 模板目录 {subdir}")
             results[key] = repo
         record = {"mode": mode, "ref": ref, "url": shared, "commit": revision}
-        if key in repos and repos[key]["commit"] != revision and (work or mode == "local"):
+        if key in component_keys and key in repos and repos[key]["commit"] != revision and (work or mode == "local"):
             raise ValueError(f"已有 {key} 来源与当前提交不同，请提供原版本目录或 ref")
         repos.setdefault(key, record)
         for role in roles:

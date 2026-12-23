@@ -10,7 +10,7 @@ description: 评估上游平台模板升级对现有业务项目的影响面与�
 调用同级 `biz-init` 提供的确定性脚本（请确保 `biz-upgrade` 与 `biz-init` 安装在同一 skills 目录下）：
 
 ```sh
-python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|doctor ...
+python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|template-finalize|doctor ...
 ```
 
 脚本仅负责客观三方哈希比对、影响面信号收集与框架层对齐同步，**不绑定具体模板内部功能**。
@@ -72,7 +72,11 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|d
    - 逐项执行回归清单中的核心业务回归、适用组件测试与前端构建/护栏；
    - 运行离线体检：`... doctor "<业务仓>" --json`，确保零 `ERROR`。
 6. **收尾更新元数据**：
-   - **仅在全部适用验证通过且为整版对齐（非局部挑拣）时**，才更新 `project-manifest.json` 的 `sources.repos.<repo>.commit` 与该来源下所有对齐组件的 `source_commit`（以及 Agent 目录下的 `application.json` 来源 commit）。
+   - **仅在全部适用验证通过且为整版对齐（非局部挑拣）时**，先同步合并区中的 `template.json`（如有变更），再调用确定性收尾命令原子更新 `project-manifest.json` 与组件 `application.json` 并自动执行体检：
+     ```sh
+     python -B "<skill_dir>/../biz-init/scripts/cli.py" template-finalize <role> \
+       --target "<业务仓>" --commit <target_commit> [--ref <branch|tag>]
+     ```
    - 验证未通过或仅完成部分时保持原 `source_commit` 不变，向用户列出已完成项、验证结果与未完成项，便于零成本放弃分支。
 
 ## 红线

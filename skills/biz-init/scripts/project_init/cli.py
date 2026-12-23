@@ -55,6 +55,12 @@ def parser():
     for cmd in (diff, sync):
         cmd.add_argument("--source-mode", choices=("local", "git"))
         cmd.add_argument("--sources", type=Path)
+    fin = sub.add_parser("template-finalize", help="升级验证通过后原子更新项目清单与组件来源元数据（输出 JSON）")
+    fin.add_argument("role", help="组件角色，如 agent、mcp")
+    fin.add_argument("--target", type=Path, default=Path.cwd())
+    fin.add_argument("--commit", required=True, help="已对齐的目标模板完整 40/64 位 commit SHA")
+    fin.add_argument("--ref", help="可选：同步更新来源分支/tag 名称")
+    fin.add_argument("--dry-run", action="store_true")
     return cli
 
 
@@ -119,10 +125,10 @@ def options(args):
     return target, project_plan(target, **config), sources, no_commit, interactive
 
 
-def preview(root, manifest, roles, configs, mode, **flags):
+def preview(root, manifest, roles, configs, mode, *, old_standards=(), **flags):
     # Unfetched Git refs have no commit yet. Keep these placeholders out of the execution manifest.
     plan = deepcopy(manifest)
-    resolve(plan, roles, configs, None, mode)
+    resolve(plan, roles, configs, None, mode, old_standards=old_standards)
     print(json.dumps({"target": root.as_posix(), "source_mode": mode, **flags, **plan},
                      ensure_ascii=False, indent=2))
     return plan
@@ -163,6 +169,13 @@ def main(argv=None):
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+        if args.command == "template-finalize":
+            root = args.target.resolve()
+            result = template_diff.finalize_component(
+                root, args.role, args.commit, ref=args.ref, dry_run=args.dry_run,
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "new":
             root, manifest, configs, no_commit, interactive = options(args)
             if args.dry_run or interactive:
@@ -188,7 +201,7 @@ def main(argv=None):
                 old = doctor.read_manifest(root)
                 plan = assembly.additional_plan(old, args.capability, port)
                 preview(root, plan, [args.capability], configs, args.source_mode or old["sources"]["mode"],
-                        add=args.capability, commit=False)
+                        old_standards=old["standards"], add=args.capability, commit=False)
             else:
                 assembly.add(root, args.capability, port, configs, args.source_mode)
         return 0

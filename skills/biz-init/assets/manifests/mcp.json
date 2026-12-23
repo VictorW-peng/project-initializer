@@ -3,11 +3,14 @@
   "runtime": {"health_path": "/health/readiness"},
   "source_repo": "mcp",
   "source_subdir": ".",
-  "exclude": ["docs/adr", "docs/agents", "docs/initialization.md", "docs/releases"],
+  "exclude": ["docs/adr", "docs/agents", "docs/initialization.md"],
   "standards": ["python", "templates/service-feature-design.md"],
   "upgrade": {
     "protected": [
       "src/app/modules/**",
+      "tests/test_demo.py",
+      "tests/test_contract_snapshot.py",
+      "tests/contracts/demo-tools.json",
       "application.json",
       "docs/onboarding.md",
       "docs/README.md",
@@ -15,21 +18,37 @@
       "docs/mcp-glossary.md"
     ],
     "merge": [
+      "template.json",
       "pyproject.toml",
       "uv.lock",
+      "uv.toml",
+      ".gitignore",
+      ".dockerignore",
       ".env.local",
       ".env.test",
       ".env.production",
       "Dockerfile",
       "compose.yaml",
-      "compose.override.yaml",
-      "AGENTS.md"
+      "AGENTS.md",
+      "README.md",
+      "docs/guide.md",
+      "docs/structure.md",
+      "docs/access.md",
+      "docs/observability.md",
+      "docs/results.md",
+      "docs/docker.md",
+      "scripts/windows/README.md",
+      "examples/equipment/README.md"
     ],
     "entry_globs": [
       "*.sh",
       "*.ps1",
+      "scripts/linux/**",
+      "scripts/windows/**",
       "windows/*.ps1",
+      "deploy/**",
       "Dockerfile",
+      ".dockerignore",
       "compose.yaml"
     ]
   }

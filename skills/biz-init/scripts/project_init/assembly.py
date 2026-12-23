@@ -80,7 +80,7 @@ def create(target, manifest, configs, no_commit, *, progress=None):
         empty_target(target)
         if target.exists():
             for item in root.iterdir():
-                item.rename(target / item.name)
+                _move_new_project(item, target / item.name)
         else:
             _move_new_project(root, target)
     if progress:
@@ -175,7 +175,10 @@ def add(root, capability, port, configs, mode):
     require_valid(root)
     with TemporaryDirectory(prefix=".project-add-", dir=root.parent) as folder:
         work = Path(folder)
-        sources = resolve(manifest, [capability], configs, work, mode or old["sources"]["mode"])
+        sources = resolve(
+            manifest, [capability], configs, work, mode or old["sources"]["mode"],
+            old_standards=old["standards"],
+        )
         files, originals, preserved = changes(root, work, old, manifest, capability, sources)
         applied, created = [], []
         try:

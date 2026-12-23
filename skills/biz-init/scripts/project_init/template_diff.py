@@ -1,12 +1,15 @@
 """Generic three-way template diff and safe framework sync primitives."""
+from copy import deepcopy
 import fnmatch
 import hashlib
 import os
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 
 from . import doctor
-from .common import blocked, check_path, contract, read_json, set_env
+from .common import blocked, check_path, contract, read_json, set_env, write_json
+from .plan import MANIFEST
 from .source import resolve_revisions
 
 
@@ -18,6 +21,14 @@ CONFIG_FILES = {
 DEFAULT_ENTRY_GLOBS = [
     "*.sh", "*.ps1", "windows/*.ps1", "Dockerfile", "compose.yaml", "compose.override.yaml",
 ]
+FLAT_ROOT_MERGE = (
+    ".gitignore",
+    ".gitattributes",
+    "README.md",
+    "AGENTS.md",
+    "docs/README.md",
+    "docs/STATUS.md",
+)
 
 
 def _is_dependency_file(inner: str) -> bool:
@@ -188,6 +199,8 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         raise ValueError("请指定 backend 或独立组件角色进行模板差异对比")
     part = components[role]
     spec = contract(part["template"])
+    if part["template"].endswith("-react"):
+        raise ValueError(f"组件 {role}（{part['template']}）的模板升级适配尚未完成，暂不支持 template-diff / template-sync")
     repo_key = spec["source_repo"]
     is_agent = role == "agent"
     base_rev = from_commit or part.get("source_commit")
@@ -213,6 +226,13 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     base_map = _collect_scope_maps(trees["base"], part, spec, agent=is_agent)
     target_map = _collect_scope_maps(trees["target"], part, spec, agent=is_agent)
     protected, merge, entry_globs = _load_rules(spec, _resolve_service_root(trees["target"], spec))
+    if not protected and not merge:
+        raise ValueError(
+            f"模板 {part['template']} 尚未配置 upgrade 分区规则（protected/merge），"
+            "为防止误覆盖业务代码与配置，暂不支持 template-diff / template-sync"
+        )
+    if manifest["project"]["layout"] == "flat":
+        merge = list(dict.fromkeys([*merge, *FLAT_ROOT_MERGE]))
 
     unchanged = 0
     safe_sync = {"add": [], "replace": [], "delete": []}
@@ -274,7 +294,7 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
             config_changed.append(rel)
         if _match_any(scope, inner, effective_entry_globs) or _match_pattern(inner, "deploy/**"):
             entry_or_deploy_changed.append(rel)
-        if change in ("added", "deleted") and _match_any(scope, inner, entry_globs):
+        if change in ("added", "deleted") and _match_any(scope, inner, effective_entry_globs):
             entry_changes.append(f"{rel} ({change})")
         if change == "added" and ("/versions/" in f"/{inner}" or "/migrations/" in f"/{inner}"):
             migration_additions.append(rel)
@@ -381,6 +401,8 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     if manifest["wiring"].get("agent") and role == "agent" and frontend_changed:
         front_dir = manifest["components"].get("frontend", {}).get("dir", "frontend")
         warnings.append(f"Agent 前端模块有变更，请同步核对 {front_dir}/package.json、依赖锁及 AgentRoute.tsx 接线。")
+    if role == "mcp" and any(Path(item["path"]).name == "template.json" for item in merge_files):
+        warnings.append("MCP 模板版本（template.json）已变化，验证通过后请同步 template.json 并运行 template-finalize 更新 application.json 与项目清单。")
 
     result = {
         "schema_version": 1,
@@ -564,3 +586,96 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
             "remaining": remaining,
             "warnings": result["warnings"],
         }
+
+
+def finalize_component(target: Path, role: str, commit: str, *, ref: str | None = None,
+                       dry_run: bool = False) -> dict:
+    """Atomically update project-manifest.json and component application.json after full upgrade."""
+    target = target.resolve()
+    manifest = doctor.read_manifest(target)
+    components = manifest["components"]
+    if role not in components:
+        raise ValueError(f"业务项目未安装组件 {role}，已有组件：{', '.join(components)}")
+    if role == "frontend":
+        raise ValueError("请指定 backend 或独立组件角色执行 template-finalize")
+    normalized_commit = commit.strip().lower() if isinstance(commit, str) else ""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", normalized_commit):
+        raise ValueError(f"commit 必须是完整的 40 或 64 位十六进制 SHA，收到 {commit!r}")
+    if ref is not None and (not isinstance(ref, str) or not re.fullmatch(r"[\w][\w./-]*", ref) or ".." in ref):
+        raise ValueError(f"无效的来源 ref {ref!r}")
+
+    part = components[role]
+    spec = contract(part["template"])
+    repo_key = spec["source_repo"]
+    repo_roles = [r for r, item in components.items() if contract(item["template"])["source_repo"] == repo_key]
+    if len(repo_roles) > 1:
+        raise ValueError(f"来源 {repo_key} 下存在多个组件（{', '.join(repo_roles)}），暂不支持单组件 finalize")
+
+    new_manifest = deepcopy(manifest)
+    repo_record = new_manifest["sources"]["repos"][repo_key]
+    repo_record["commit"] = normalized_commit
+    if ref is not None:
+        repo_record["ref"] = ref
+    for item_role in repo_roles:
+        new_manifest["components"][item_role]["source_commit"] = normalized_commit
+
+    dst = target if part["dir"] == "." else target / part["dir"]
+    app_path = dst / "application.json"
+    app_update = None
+    if role == "agent" and app_path.is_file():
+        app_update = read_json(app_path)
+        app_update["source"] = deepcopy(repo_record)
+    elif role == "mcp" and app_path.is_file():
+        app_update = read_json(app_path)
+        tpl = read_json(dst / "template.json")
+        new_tpl = {"name": tpl["name"], "version": tpl["version"]}
+        repo_url = (repo_record.get("url") or "").strip().removesuffix(".git")
+        existing_tpl = app_update.get("template") if isinstance(app_update.get("template"), dict) else {}
+        existing_repo = existing_tpl.get("repository")
+        repository = (
+            repo_url if repo_url.startswith("https://")
+            else (existing_repo if isinstance(existing_repo, str) and existing_repo.startswith("https://") else None)
+        )
+        if repository:
+            new_tpl["repository"] = repository
+            new_tpl["commit"] = normalized_commit
+        app_update["template"] = new_tpl
+        demo_contract = dst / "tests/contracts/demo-tools.json"
+        if demo_contract.is_file():
+            new_manifest["components"][role]["definition_version"] = read_json(demo_contract)["definition_version"]
+        else:
+            new_manifest["components"][role].pop("definition_version", None)
+
+    planned: list[tuple[Path, dict]] = [(target / MANIFEST, new_manifest)]
+    if app_update is not None:
+        planned.append((app_path, app_update))
+    updated_files = [path.relative_to(target).as_posix() for path, _ in planned]
+    if dry_run:
+        return {
+            "dry_run": True,
+            "role": role,
+            "commit": normalized_commit,
+            "updated_files": updated_files,
+            "source": repo_record,
+        }
+
+    backups = [(path, path.read_bytes()) for path, _ in planned]
+    try:
+        for path, payload in planned:
+            write_json(path, payload)
+        report = doctor.inspect(target)
+        if report.errors:
+            raise ValueError("元数据更新后离线体检未通过，已回滚：\n" + "\n".join(report.errors))
+    except Exception:
+        for path, original in reversed(backups):
+            path.write_bytes(original)
+        raise
+
+    return {
+        "dry_run": False,
+        "role": role,
+        "commit": normalized_commit,
+        "updated_files": updated_files,
+        "source": repo_record,
+        "doctor": report.to_dict(),
+    }

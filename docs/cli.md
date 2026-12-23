@@ -9,6 +9,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" doctor ../orders --json
 python -B "<skills_dir>\biz-init\scripts\cli.py" add algorithm --target ../orders --port algorithm=18090
 python -B "<skills_dir>\biz-init\scripts\cli.py" template-diff agent --target ../orders --ref main
 python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ../orders --from-commit <old_sha> --to <target_sha> --dry-run
+python -B "<skills_dir>\biz-init\scripts\cli.py" template-finalize agent --target ../orders --commit <target_sha>
 ```
 
 ## 模板来源与覆盖优先级
@@ -94,7 +95,19 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ..
 | `--adopt-template` | 模板权威模式：以新版模板为准对齐全部框架层，覆盖/清理业务侧框架改动（含上游未改但业务改过的框架文件）。仅在阶段 1 评估并经用户确认后使用。 |
 | `--source-mode` / `--sources` | 覆盖取源模式与配置。 |
 
-无论是否开启 `--adopt-template`，`template-sync` **严禁修改**业务保护区（`protected_business`）、合并区（`merge_files`）、业务无关自建文件、私有 `.env.*` 和 `project-manifest.json`。所有适用验证通过后，再由施工方更新清单中的来源 commit。
+无论是否开启 `--adopt-template`，`template-sync` **严禁修改**业务保护区（`protected_business`）、合并区（`merge_files`）、业务无关自建文件、私有 `.env.*` 和 `project-manifest.json`。所有适用验证通过后，再调用 `template-finalize` 原子更新来源元数据。
+
+### `template-finalize` — 升级验收后更新来源元数据
+
+在阶段 2 全部验证通过且完成整版对齐后，原子更新 `project-manifest.json`、组件 `application.json`（含 Agent 的 `source` 或 MCP 的 `template` / `definition_version`），并自动运行 `doctor` 复核；若体检不通过则自动回滚。
+
+| 选项 | 用法 |
+| --- | --- |
+| `role` | 必填，组件角色（如 `agent`、`mcp`）。 |
+| `--target` | 业务仓路径，默认当前目录。 |
+| `--commit` | 必填，已对齐的目标模板完整 40 或 64 位 commit SHA。 |
+| `--ref` | 可选，同步更新来源分支/tag 名称。 |
+| `--dry-run` | 仅预览将更新的文件与来源记录，不写盘。 |
 
 ## 业务仓本地运行与版本兼容
 

@@ -45,7 +45,7 @@ ORDER_MAX_ITEMS=50
 1. 将业务逻辑放入 `service.py`，按[模块边界](structure.md)注册外部客户端，遵守[结果契约](results.md)、[访问控制](access.md)和[调用审计](observability.md)要求。
 2. 替换 demo 时同步移除其注册、源码、配置及注释，按模块边界说明替换专测和快照。为业务工具补充协议测试，用官方客户端验证 `initialize`、`tools/list`、`tools/call` 和错误返回。
 3. 增删工具或变更契约时提升三份配置中的 `APP_SERVICE_VERSION`。定义版本与 `application.json` 的软件版本相互独立。审阅契约后，用服务虚拟环境的 Python 执行 `python scripts/contract_snapshot.py --snapshot tests/contracts/order-tools.json --write`。日常检查去掉 `--write`。
-4. 执行 `bash ./verify.sh`，本地启动后检查 `/health/readiness` 并调用 `order_limit`，默认应返回 50。默认直连 `/mcp`，无需 Nacos。
+4. 执行 `@VERIFY_CMD@`，本地启动后检查 `/health/readiness` 并调用 `order_limit`，默认应返回 50。默认直连 `/mcp`，无需 Nacos。
 
 ## 可选的 Nacos 注册
 

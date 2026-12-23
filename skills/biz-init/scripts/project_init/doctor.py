@@ -126,6 +126,7 @@ def inspect_component(root, role, part, m, visible, report):
         report.warnings.append("Agent 正式认证需按业务核验 AccessPolicy")
         if "mcp" in m["components"]:
             report.warnings.append("请核对 Agent 与 MCP 的 MCP_DELEGATION_ISSUER")
+    version = None
     if role in ("agent", "mcp"):
         app = read_json(dst / "application.json")
         if app["name"] != m["project"]["id"] + "-" + role or app["version"] != m["project"]["version"]:
@@ -133,9 +134,23 @@ def inspect_component(root, role, part, m, visible, report):
         if role == "agent" and (app["backend_dir"] != part["dir"] or app.get("frontend_dir") != part.get("frontend_dir")):
             errors.append("Agent 挂载目录不一致")
         if role == "mcp":
-            version = read_json(dst / "tests/contracts/demo-tools.json")["definition_version"]
-            if part["definition_version"] != version or app["template"] != read_json(dst / "template.json"):
-                errors.append("MCP 工具定义版本或模板来源不一致")
+            tpl = read_json(dst / "template.json")
+            app_tpl = app.get("template")
+            valid_keys = isinstance(app_tpl, dict) and set(app_tpl) in (
+                set(tpl), {"name", "version", "repository", "commit"},
+            )
+            if not valid_keys or any(app_tpl.get(k) != v for k, v in tpl.items()):
+                errors.append("MCP application.json 与 template.json 不一致")
+            elif "commit" in app_tpl:
+                if part.get("source_commit") and app_tpl["commit"] != part["source_commit"]:
+                    errors.append("MCP application.json 来源提交与项目清单不一致")
+            else:
+                report.warnings.append("MCP application.json 缺少模板来源（repository/commit），正式打包前需补齐")
+            demo_contract = dst / "tests/contracts/demo-tools.json"
+            if demo_contract.is_file():
+                version = read_json(demo_contract)["definition_version"]
+                if part.get("definition_version") and part["definition_version"] != version:
+                    errors.append("MCP 工具定义版本与 demo 契约快照不一致")
     for env in (("example",) if role == "agent" else ENVIRONMENTS):
         path = dst / (".env." + env)
         relative = path.relative_to(root)
@@ -153,7 +168,12 @@ def inspect_component(root, role, part, m, visible, report):
         if role == "backend" and template == "java-react":
             value(path, "PYTHON_SERVICE_ENABLED", "false", errors)
         if role == "mcp":
-            value(path, "APP_SERVICE_VERSION", version, errors)
+            if version is not None:
+                value(path, "APP_SERVICE_VERSION", version, errors)
+            else:
+                vals = re.findall(r"^APP_SERVICE_VERSION=(.*)$", read_text(path), re.M)
+                if len(vals) != 1 or not vals[0].strip():
+                    errors.append(f"{path.parent.name}/{path.name} 缺少有效的 APP_SERVICE_VERSION")
     if not (dst / "Dockerfile").is_file():
         report.warnings.append(f"{role} 部署需提供外部镜像 {role.upper()}_IMAGE")
 

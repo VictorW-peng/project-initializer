@@ -76,7 +76,9 @@ def _status(components: dict, base: str, legacy: bool) -> str:
     if components.get("backend", {}).get("template") == "java-react":
         tasks.append("旧版 `PythonServiceClient` 保持关闭，启用前确认目标服务、接口和认证方式并完成联调。")
     for role in components:
-        if role != "agent":
+        if role == "mcp":
+            tasks.append("MCP 服务已自带 `Dockerfile`，正式部署前构建镜像并提供 `MCP_IMAGE`（见服务内 `docs/docker.md` 与 `docs/releases/README.md`）。")
+        elif role != "agent":
             tasks.append(f"`{role}` 缺少 Dockerfile，部署前提供外部镜像变量 `{role.upper()}_IMAGE`。")
     if "frontend" in components:
         tasks.append(f"以 `PUBLIC_PATH={base}` 构建前端，镜像内使用 Nginx 监听 80 端口，"

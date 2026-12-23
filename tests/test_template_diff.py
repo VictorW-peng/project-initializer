@@ -328,9 +328,10 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertIn("services/mcp/src/app/core/server.py", data["safe_sync"]["replace"])
         self.assertIn("services/mcp/dev.sh", data["safe_sync"]["add"])
         self.assertIn("services/mcp/start.sh", data["safe_sync"]["delete"])
-        self.assertIn("services/mcp/docs/docker.md", data["safe_sync"]["add"])
         self.assertIn("services/mcp/src/app/modules/demo/mcp.py", [p["path"] for p in data["protected_business"]])
-        self.assertIn("services/mcp/Dockerfile", [m["path"] for m in data["merge_files"]])
+        merge_paths = [m["path"] for m in data["merge_files"]]
+        self.assertIn("services/mcp/Dockerfile", merge_paths)
+        self.assertIn("services/mcp/docs/docker.md", merge_paths)
         warnings = "\n".join(data["warnings"])
         self.assertIn("dev.sh", warnings)
         self.assertIn("Dockerfile", warnings)
@@ -537,10 +538,245 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertFalse((agent_dir / "app/framework/new_feature.py").exists())
         self.assertFalse((agent_dir / "app/framework/db").exists())
 
+    def test_mcp_protects_deleted_demo_rewritten_docs_and_uv_toml(self):
+        mcp_repo = self.work / "mcp-modern"
+        mcp_repo.mkdir()
+        git(mcp_repo, "init", "-q", "-b", "main")
+        v1 = {
+            "backend/src/app/core/server.py": "server = 'v1'\n",
+            "backend/src/app/modules/demo/mcp.py": "demo = 'v1'\n",
+            "backend/tests/test_demo.py": "def test_demo(): pass\n",
+            "backend/tests/test_contract_snapshot.py": "def test_snap(): pass\n",
+            "backend/tests/contracts/demo-tools.json": '{"definition_version": "0.2.0"}\n',
+            "backend/scripts/linux/service.sh": "echo v1\n",
+            "backend/uv.toml": 'index-url = "https://pypi.org/simple"\n',
+            "backend/.gitignore": ".venv/\n",
+            "backend/template.json": '{"name": "mcp-service-template", "version": "0.2.0"}\n',
+            "docs/guide.md": "# Python MCP Template\n127.0.0.1:18082\n",
+            "README.md": "# MCP Service Template\n",
+        }
+        _write_files(mcp_repo, v1)
+        old_sha = _commit(mcp_repo, "mcp v1")
+
+        v2 = {
+            "backend/src/app/core/server.py": "server = 'v2'\n",
+            "backend/tests/test_demo.py": "def test_demo(): assert True\n",
+            "backend/tests/test_contract_snapshot.py": "def test_snap(): assert True\n",
+            "backend/tests/contracts/demo-tools.json": '{"definition_version": "0.2.1"}\n',
+            "backend/scripts/linux/service.sh": "echo v2\n",
+            "backend/uv.toml": 'index-url = "https://pypi.org/simple"\n# comment\n',
+            "backend/.gitignore": ".venv/\n.idea/\n",
+            "backend/template.json": '{"name": "mcp-service-template", "version": "0.3.0"}\n',
+            "docs/guide.md": "# Python MCP Template\n127.0.0.1:18082\nupdated\n",
+            "README.md": "# MCP Service Template\nupdated\n",
+        }
+        _write_files(mcp_repo, v2)
+        new_sha = _commit(mcp_repo, "mcp v2")
+
+        target = self.work / "proj-mcp-modern"
+        plan = project_plan(target, "MCP 业务", "none", ["mcp"], project_id="orders", source_mode="local")
+        plan["sources"]["repos"] = {
+            "mcp": {"mode": "local", "ref": "main", "url": "https://example.invalid/mcp.git", "commit": old_sha},
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": None},
+        }
+        plan["components"]["mcp"]["source_commit"] = old_sha
+        mcp_dir = target / "services/mcp"
+        # Business team deleted demo module & demo tests, customized uv.toml, .gitignore, docs/guide.md, README.md.
+        write_text(mcp_dir / "src/app/core/server.py", "server = 'v1'\n")
+        write_text(mcp_dir / "src/app/modules/orders/mcp.py", "orders_tool = True\n")
+        write_text(mcp_dir / "scripts/linux/service.sh", "echo v1\n")
+        write_text(mcp_dir / "uv.toml", 'index-url = "https://pypi.internal.example/simple"\n')
+        write_text(mcp_dir / ".gitignore", ".venv/\n.custom/\n")
+        write_text(mcp_dir / "template.json", '{"name": "mcp-service-template", "version": "0.2.0"}\n')
+        write_text(mcp_dir / "docs/guide.md", "# MCP 运行与配置\n127.0.0.1:18088\n")
+        write_text(mcp_dir / "README.md", "# MCP 工具服务\n")
+        write_json(target / MANIFEST, plan)
+
+        sources = self.work / "mcp-modern-sources.json"
+        write_json(sources, {"mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": str(mcp_repo)}})
+        diff_data = json.loads(self._cli("template-diff", "mcp", "--target", target, "--ref", "main", "--sources", sources))
+        self.assertEqual(diff_data["framework_overrides"], [])
+        merge_paths = {item["path"] for item in diff_data["merge_files"]}
+        for rel in ("services/mcp/uv.toml", "services/mcp/.gitignore", "services/mcp/template.json",
+                    "services/mcp/docs/guide.md", "services/mcp/README.md"):
+            self.assertIn(rel, merge_paths)
+        protected_paths = {item["path"] for item in diff_data["protected_business"]}
+        for rel in ("services/mcp/tests/test_demo.py", "services/mcp/tests/test_contract_snapshot.py",
+                    "services/mcp/tests/contracts/demo-tools.json"):
+            self.assertIn(rel, protected_paths)
+        self.assertTrue(any("template-finalize" in w for w in diff_data["warnings"]))
+
+        applied = json.loads(self._cli(
+            "template-sync", "mcp", "--target", target, "--to", new_sha,
+            "--sources", sources, "--adopt-template",
+        ))
+        self.assertIn("services/mcp/src/app/core/server.py", applied["applied"]["replaced"])
+        self.assertIn("services/mcp/scripts/linux/service.sh", applied["applied"]["replaced"])
+        # Deleted demo tests must NOT be resurrected; business merge files stay intact.
+        for rel in ("tests/test_demo.py", "tests/test_contract_snapshot.py", "tests/contracts/demo-tools.json"):
+            self.assertFalse((mcp_dir / rel).exists(), rel)
+        self.assertIn("pypi.internal.example", read_text(mcp_dir / "uv.toml"))
+        self.assertIn(".custom/", read_text(mcp_dir / ".gitignore"))
+        self.assertIn("127.0.0.1:18088", read_text(mcp_dir / "docs/guide.md"))
+        self.assertEqual(read_json(mcp_dir / "template.json")["version"], "0.2.0")
+
+    def test_flat_layout_protects_merged_root_files_on_adopt(self):
+        repo = self.work / "agent-flat-root"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        _write_files(repo, {
+            "backend/app/framework/core.py": "v1\n",
+            "backend/.gitignore": ".venv/\n",
+            "backend/.gitattributes": "* text=auto\n",
+            "backend/README.md": "# Upstream Agent\n",
+            "backend/docs/README.md": "# Upstream Docs\n",
+            "backend/docs/STATUS.md": "# Upstream Status\n",
+            "backend/template.json": '{"version": "0.1.0"}\n',
+        })
+        old_sha = _commit(repo, "v1")
+        _write_files(repo, {
+            "backend/app/framework/core.py": "v2\n",
+            "backend/.gitignore": ".venv/\n.ruff_cache/\n",
+            "backend/README.md": "# Upstream Agent v2\n",
+        })
+        new_sha = _commit(repo, "v2")
+
+        target = self.work / "proj-flat-protect"
+        plan = project_plan(target, "Flat Agent", "none", ["agent"], project_id="flat-agent",
+                            layout="flat", source_mode="local")
+        plan["sources"]["repos"] = {
+            "agent": {"mode": "local", "ref": "main", "url": "https://example.invalid/agent.git", "commit": old_sha},
+        }
+        plan["components"]["agent"]["source_commit"] = old_sha
+        write_text(target / "app/framework/core.py", "v1\n")
+        write_text(target / ".gitignore", "# Merged project root gitignore\n.venv/\n")
+        write_text(target / ".gitattributes", "# Merged gitattributes\n")
+        write_text(target / "README.md", "# Merged Project README\n")
+        write_text(target / "docs/README.md", "# Merged Docs Index\n")
+        write_text(target / "docs/STATUS.md", "# Merged Status\n")
+        write_text(target / "template.json", '{"version": "0.1.0"}\n')
+        write_json(target / MANIFEST, plan)
+
+        sources = self.work / "flat-sources.json"
+        write_json(sources, {"agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": str(repo)}})
+        applied = json.loads(self._cli(
+            "template-sync", "agent", "--target", target, "--to", new_sha,
+            "--sources", sources, "--adopt-template",
+        ))
+        self.assertEqual(read_text(target / "app/framework/core.py"), "v2\n")
+        self.assertEqual(read_text(target / ".gitignore"), "# Merged project root gitignore\n.venv/\n")
+        self.assertEqual(read_text(target / ".gitattributes"), "# Merged gitattributes\n")
+        self.assertEqual(read_text(target / "README.md"), "# Merged Project README\n")
+        self.assertEqual(read_text(target / "docs/README.md"), "# Merged Docs Index\n")
+        self.assertEqual(read_text(target / "docs/STATUS.md"), "# Merged Status\n")
+        merge_paths = {item["path"] for item in applied["remaining"]["merge_files"]}
+        self.assertIn(".gitignore", merge_paths)
+        self.assertIn("README.md", merge_paths)
+
+    def test_unadapted_app_templates_rejected_for_upgrade(self):
+        app_repo = self.work / "app-unadapted"
+        app_repo.mkdir()
+        git(app_repo, "init", "-q", "-b", "main")
+        _write_files(app_repo, {
+            "python-service-template/src/service_app/application.py": "v1\n",
+            "java-react-template/backend/pom.xml": "<project/>\n",
+        })
+        sha = _commit(app_repo, "v1")
+        sources = self.work / "app-sources.json"
+        write_json(sources, {"app": {"url": "https://example.invalid/app.git", "ref": "main", "local_path": str(app_repo)}})
+
+        for base in ("java-react", "python-service"):
+            with self.subTest(base=base):
+                target = self.work / f"proj-{base}"
+                plan = project_plan(target, "App", base, project_id="demo", source_mode="local")
+                plan["sources"]["repos"] = {
+                    "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": sha},
+                }
+                for role in plan["components"]:
+                    plan["components"][role]["source_commit"] = sha
+                write_json(target / MANIFEST, plan)
+                out = self._cli("template-diff", "backend", "--target", target, "--ref", "main",
+                                "--sources", sources, ok=False)
+                self.assertIn("暂不支持", out)
+
+    def test_template_finalize_mcp_and_rollback(self):
+        from project_init import root_assets
+
+        old_sha = "1" * 40
+        new_sha = "2" * 40
+        target = self.work / "proj-finalize-mcp"
+        plan = project_plan(target, "MCP Finalize", "none", ["mcp"], project_id="orders",
+                            layout="monorepo", source_mode="local")
+        plan["sources"]["repos"] = {
+            "mcp": {"mode": "local", "ref": "main", "url": "https://example.invalid/mcp.git", "commit": old_sha},
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": None},
+        }
+        plan["components"]["mcp"]["source_commit"] = old_sha
+        plan["components"]["mcp"]["definition_version"] = "0.2.0"
+        root_assets.render(target, plan)
+        write_text(target / "standards/README.md", "# Standards\n")
+        (target / "standards/python").mkdir(parents=True)
+        (target / "standards/templates").mkdir(parents=True)
+        write_text(target / "standards/templates/service-feature-design.md", "# Design\n")
+        mcp_dir = target / "services/mcp"
+        for rel, body in {
+            "AGENTS.md": "# MCP\n",
+            "service.sh": "#!/bin/sh\n",
+            "service.ps1": "# ps\n",
+            "scripts/template.py": "# tpl\n",
+            "pyproject.toml": "[project]\nname='mcp'\n",
+            "uv.lock": "version = 1\n",
+            "src/app/main.py": "app = None\n",
+            "docs/README.md": "# MCP Docs\n",
+            "Dockerfile": "FROM python:3.13\n",
+            "tests/test_orders.py": "def test_ok(): pass\n",
+            ".env.local": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=18082\n",
+            ".env.test": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=18082\n",
+            ".env.production": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=18082\n",
+        }.items():
+            write_text(mcp_dir / rel, body)
+        write_json(mcp_dir / "template.json", {"name": "mcp-service-template", "version": "0.3.0"})
+        write_json(mcp_dir / "application.json", {
+            "name": "orders-mcp", "version": "0.1.0",
+            "template": {
+                "name": "mcp-service-template", "version": "0.2.0",
+                "repository": "https://example.invalid/mcp", "commit": old_sha,
+            },
+        })
+        write_json(target / MANIFEST, plan)
+
+        dry = json.loads(self._cli(
+            "template-finalize", "mcp", "--target", target, "--commit", new_sha, "--dry-run",
+        ))
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(read_json(target / MANIFEST)["components"]["mcp"]["source_commit"], old_sha)
+
+        applied = json.loads(self._cli(
+            "template-finalize", "mcp", "--target", target, "--commit", new_sha, "--ref", "release",
+        ))
+        self.assertFalse(applied["dry_run"])
+        self.assertTrue(applied["doctor"]["ok"])
+        updated_manifest = read_json(target / MANIFEST)
+        self.assertEqual(updated_manifest["sources"]["repos"]["mcp"]["commit"], new_sha)
+        self.assertEqual(updated_manifest["sources"]["repos"]["mcp"]["ref"], "release")
+        self.assertEqual(updated_manifest["components"]["mcp"]["source_commit"], new_sha)
+        self.assertNotIn("definition_version", updated_manifest["components"]["mcp"])
+        updated_app = read_json(mcp_dir / "application.json")
+        self.assertEqual(updated_app["template"]["version"], "0.3.0")
+        self.assertEqual(updated_app["template"]["commit"], new_sha)
+        self.assertEqual(updated_app["template"]["repository"], "https://example.invalid/mcp")
+
+        # Simulate doctor failure after finalize -> changes roll back atomically.
+        (mcp_dir / "src/app/main.py").unlink()
+        out = self._cli("template-finalize", "mcp", "--target", target, "--commit", "3" * 40, ok=False)
+        self.assertIn("已回滚", out)
+        self.assertEqual(read_json(target / MANIFEST)["components"]["mcp"]["source_commit"], new_sha)
+        self.assertEqual(read_json(mcp_dir / "application.json")["template"]["commit"], new_sha)
+
     def test_standalone_cli_entrypoint_from_other_cwd(self):
         cli_path = SKILL_ROOT / "scripts/cli.py"
         env = dict(os.environ, PYTHONPATH="")
-        for sub in ([], ["doctor"], ["template-diff"], ["template-sync"]):
+        for sub in ([], ["doctor"], ["template-diff"], ["template-sync"], ["template-finalize"]):
             proc = subprocess.run(
                 [sys.executable, "-B", str(cli_path), *sub, "--help"],
                 cwd=self.work, env=env, capture_output=True, encoding="utf-8", timeout=20,
