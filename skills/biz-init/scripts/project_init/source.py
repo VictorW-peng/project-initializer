@@ -72,11 +72,39 @@ def source_settings():
     return mode, configs
 
 
-def configuration(file: Path | None):
-    _, configs = source_settings()
+def resolved_sources(file: Path | None = None):
+    mode, configs = source_settings()
     if file:
-        _merge_sources(configs, file)
+        mode = _merge_sources(configs, file) or mode
+        if mode not in ("git", "local"):
+            raise ValueError('source_mode 仅支持 "git" 或 "local"')
+    return mode, configs
+
+
+def configuration(file: Path | None):
+    _, configs = resolved_sources(file)
     return configs
+
+
+def describe_sources(file: Path | None = None) -> dict:
+    mode, configs = resolved_sources(file)
+    user_path = _user_sources_path()
+    repos = {}
+    for key in ("app", "agent", "mcp"):
+        cfg = configs[key]
+        local_path = cfg["local_path"]
+        repos[key] = {
+            "url": cfg["url"],
+            "ref": cfg["ref"],
+            "local_path": str(local_path),
+            "local_exists": local_path.is_dir(),
+        }
+    return {
+        "source_mode": mode,
+        "user_config_path": str(user_path) if user_path is not None else None,
+        "user_config_exists": bool(user_path is not None and user_path.is_file()),
+        "repos": repos,
+    }
 
 
 def public_url(url):

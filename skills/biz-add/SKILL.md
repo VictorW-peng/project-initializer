@@ -25,8 +25,9 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" add <agent|algorithm|mcp> --t
    | 2 | 服务端口（可选） | 默认端口 | 需避开已有端口时指定，如 `agent=15003` |
    | 3 | 模板来源（可选） | 沿用项目清单 | 需覆盖时说明 `--source-mode` 或 `--sources` |
 
-3. **先预览再执行**：
-   - 运行 `... add <cap> --target "<业务仓>" [--port <cap>=<port>] --dry-run`，展示新增目录、端口和是否涉及前端接线，获得确认后去掉 `--dry-run` 执行。
+3. **先预览与核对来源，再执行**：
+   - 预览前先用 `... sources` 查看实际将拉取的仓库地址或本地路径；若用户在对话中修改了来源方式/地址，由 Agent 写入临时 `--sources` 文件（或经同意更新 `~/.project-initializer/sources.json`），无需用户手动改配置。
+   - 运行 `... add <cap> --target "<业务仓>" [--port <cap>=<port>] --dry-run`，展示新增目录、端口、是否涉及前端接线以及实际拉取方式与 Git 地址/本地路径，获得确认后去掉 `--dry-run` 执行。
    - **冲突与同源保护**：
      - 若提示同源 `commit` 与原项目不一致，请用户提供原版本来源或先用 `biz-upgrade` 对齐模板基线，**禁止强行混装**。
      - 若提示受管脚本、部署配置或前端接线挂点存在业务修改冲突，立即停止并列出冲突路径，保留原文件。

@@ -15,13 +15,13 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|d
 
 ## 阶段 1：评估并输出改造方案（严禁修改业务源码）
 
-1. **用带序号表格确认升级范围**（若用户未在首句明确）：
+1. **先查默认来源，再用带序号表格确认升级范围**（先静默跑 `... sources` 获取实际取源方式与地址）：
 
    | 序号 | 确认项 | 推荐默认 | 说明 |
    | --- | --- | --- | --- |
    | 1 | 目标业务仓 | 当前目录 `.` | 需包含 `project-manifest.json` |
    | 2 | 升级组件角色 | `agent` | 项目已安装的角色（如 `agent` / `mcp` / `backend` / `algorithm`） |
-   | 3 | 目标模板版本 | `main` | 分支、tag 或 commit SHA |
+   | 3 | 模板来源与目标版本 | `<当前方式/地址>`、`main` | 确认 `git`（附具体 Git 地址与分支/tag）或 `local`（附本地路径）；用户要改时由 Agent 写入临时 `--sources` 或经同意保存至 `~/.project-initializer/sources.json` |
    | 4 | 改造文档落点 | `docs/upgrades/<role>-<标识>/upgrade-plan.md` | 启用 SDD 的业务仓可改为 `.scratch/upgrade-<role>-<标识>/upgrade-plan.md` |
 
 2. **运行确定性三方扫描（严禁跳过扫描肉眼盲比）**：

@@ -8,7 +8,7 @@ import sys
 from . import assembly, doctor, root_assets, template_diff
 from .common import read_json
 from .plan import BASES, CAPABILITIES, derive_id, project_plan
-from .source import configuration, resolve, source_settings
+from .source import configuration, describe_sources, resolve, resolved_sources
 
 
 def parser():
@@ -34,6 +34,8 @@ def parser():
     check = sub.add_parser("doctor", help="离线只读检查")
     check.add_argument("target", type=Path, nargs="?", default=Path.cwd())
     check.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
+    src_cmd = sub.add_parser("sources", help="查看当前生效的模板来源与仓库地址（输出 JSON）")
+    src_cmd.add_argument("--sources", type=Path)
     diff = sub.add_parser("template-diff", help="对已安装组件执行通用三方文件哈希比对（输出 JSON）")
     diff.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
     diff.add_argument("--target", type=Path, default=Path.cwd())
@@ -103,9 +105,9 @@ def options(args):
     target = raw.resolve()
     if interactive and "project_id" not in config and not derive_id(config["name"], target):
         config["project_id"] = input("项目标识 (ASCII kebab-case) > ").strip()
+    mode, sources = resolved_sources(config.pop("sources", None))
     if "source_mode" not in config:
-        config["source_mode"], _ = source_settings()
-    sources = configuration(config.pop("sources", None))
+        config["source_mode"] = mode
     no_commit = config.pop("no_commit", False)
     if not isinstance(no_commit, bool):
         raise ValueError("no_commit 应为布尔值")
@@ -124,6 +126,9 @@ def preview(root, manifest, roles, configs, mode, **flags):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.command == "sources":
+            print(json.dumps(describe_sources(args.sources), ensure_ascii=False, indent=2))
+            return 0
         if args.command == "doctor":
             report = doctor.inspect(args.target.resolve())
             if args.json:

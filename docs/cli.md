@@ -58,6 +58,10 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ..
 
 检查 `project-manifest.json`、工程入口、端口和环境配置、规范链接、私有文件排除与前端接线。支持 `--json` 输出结构化结果（`ok`、`errors`、`warnings`）；有 `ERROR` 时退出码为 `1`。
 
+### `sources` — 查看生效的模板来源
+
+只读输出当前合并后的模板来源 JSON（`source_mode`、`user_config_path`、`user_config_exists` 及 `app`/`agent`/`mcp` 各自的 `url`、`ref`、`local_path`、`local_exists`），支持 `--sources <path>` 预览覆盖效果，方便在拉取前与用户核对 Git 地址或本地路径。
+
 ### `template-diff` — 通用三方模板差异扫描
 
 对已安装组件（如 `agent`、`mcp`、`backend`、`algorithm`）按“旧基线 commit / 目标 ref / 业务现状”执行黑名单全量扫描与 SHA-256 三方比对，输出精简 JSON（`unchanged`、`safe_sync`、`conflicts`、`merge_files`、`protected_business`、`warnings`）。

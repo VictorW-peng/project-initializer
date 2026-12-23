@@ -127,6 +127,26 @@ class CommandTests(CommandCase):
         self.assertTrue(data["errors"])
         self.assertIsInstance(data["warnings"], list)
 
+    def test_sources_subcommand_and_cli_override_mode(self):
+        override = self.work / "override-sources.json"
+        local_agent = self.work / "local-agent"
+        (local_agent / "backend").mkdir(parents=True)
+        write_json(override, {
+            "source_mode": "local",
+            "agent": {"url": "https://git.internal.example/agent.git", "ref": "release", "local_path": "local-agent"},
+        })
+        info = json.loads(self.cli("sources", "--sources", override))
+        self.assertEqual(info["source_mode"], "local")
+        self.assertEqual(info["repos"]["agent"]["url"], "https://git.internal.example/agent.git")
+        self.assertEqual(info["repos"]["agent"]["ref"], "release")
+        self.assertTrue(info["repos"]["agent"]["local_exists"])
+        preview = json.loads(self.cli(
+            "new", self.root, "--name", "demo", "--base", "none",
+            "--capabilities", "agent", "--sources", override, "--dry-run",
+        ))
+        self.assertEqual(preview["source_mode"], "local")
+        self.assertEqual(preview["sources"]["repos"]["agent"]["url"], "https://git.internal.example/agent.git")
+
 
 @unittest.skipUnless(all(c["local_path"].is_dir() for c in configuration(None).values()), "需要三个本地模板源")
 class IntegrationTests(CommandCase):
