@@ -547,10 +547,11 @@ deploy/
 - **解耦模板文件名与脚本布局**：独立服务与 Agent 清单改用黑名单排除（`exclude` + `common.blocked`），不再写死顶层脚本白名单；`doctor.py` 与 `dev.{ps1,sh}` 自动兼容 `service.sh`/`service.ps1` 统一入口与传统 `{start,stop,install}.sh` + `windows/*.ps1` 布局。
 - **移除双击向导**：日常创建改为对话式流程（感知空/非空工作目录 → 采集需求 → `--dry-run` 预览确认 → 执行创建），移除 `start.bat`、`wizard.py`、`package_windows.py`、`docs/quickstart.txt`、`project-init.py` 和 `pyproject.toml`。
 
-### 13.2 通用模板升级原语（不绑定模板内部功能）
-- **职责划分**：Python 底座只做确定性取源、三方哈希扫描（`template-diff` 输出精简 JSON）和无冲突框架文件安全同步（`template-sync`，写入前重算哈希、支持 `--dry-run` 与失败回滚）；语义评估、依赖/环境/迁移合并与业务适配全部交由 Coding Agent 在 `references/upgrade.md` 的护栏下完成。
+### 13.2 通用模板升级原语（模板权威 + 影响面驱动）
+- **核心原则**：模板代表经过验证的最佳实践。业务侧在框架层沉淀出的通用好能力应先反哺模板仓；业务项目升级时不再默认维护框架层双分支合并，而是基于影响面与回归成本在「1. 暂不升级 / 2. 先沉淀再升级 / 3. 按新版模板对齐升级」之间拍板。
+- **职责划分**：Python 底座只做确定性取源、三方哈希扫描（`template-diff` 输出精简 JSON，包含 `framework_overrides` 与 `impact_signals`）和框架层安全同步（`template-sync` 默认仅同步无冲突框架文件；显式传入 `--adopt-template` 时以新版模板为准对齐全部框架层，写入前重算哈希、支持 `--dry-run` 与失败回滚）；收益分析、风险定级、沉淀判断、依赖/环境/迁移合并、业务适配与回归验收全部交由 Coding Agent 在 `skills/biz-upgrade/SKILL.md` 的护栏下完成。
 - **解耦机制**：
   1. 扫描采用通用黑名单（`common.blocked`），不依赖手写 `include` 白名单；
   2. 分区规则采用 `skills/biz-init/assets/manifests/*.json` 的可选 `upgrade` 默认值，并支持叠加读取上游模板 `template.json` 中的可选 `upgrade` 声明；
-  3. 外层入口脚本增删、新增迁移目录文件、前端模块变更均以非阻断 `warnings` 提示，不卡死方案生成。
-- **改造文档落点与元数据更新**：评估阶段只读业务仓源码，改造方案默认写入 `<业务仓>/docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 仓可指定 `.scratch/...`）；施工阶段必须在独立 Git 分支执行，仅在全部适用验证通过且为整版推进模式时更新 `project-manifest.json` 的来源 commit。
+  3. 业务侧框架改动沉淀提醒、外层入口脚本增删、新增迁移目录文件、前端模块变更均以非阻断 `warnings` 与 `impact_signals` 输出，不卡死决策单生成。
+- **评估单落点与元数据更新**：评估阶段只读业务仓源码，升级决策单默认写入 `<业务仓>/docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 仓可指定 `.scratch/...`）；施工阶段必须在独立 Git 分支执行，严格照阶段 1 回归验证清单验收，仅在全部适用验证通过且为整版对齐时更新 `project-manifest.json` 的来源 commit。

@@ -10,8 +10,16 @@ def _service_overview(dst: Path, flat: bool, port: int) -> None:
     docs = dst / "docs"
     templates = resource("templates/mcp")
     glossary = "mcp-glossary.md" if flat else "../CONTEXT.md"
-    write_text(docs / "README.md", read_text(templates / "README.md").replace("@GLOSSARY@", glossary))
-    write_text(docs / "onboarding.md", read_text(templates / "onboarding.md"))
+    win_readme = "../scripts/windows/README.md" if (dst / "scripts/windows/README.md").is_file() else "../windows/README.md"
+    docker_doc = "\n- [镜像构建与部署](docker.md)说明容器构建、令牌注入与回滚。" if (docs / "docker.md").is_file() else ""
+    write_text(
+        docs / "README.md",
+        read_text(templates / "README.md")
+        .replace("@GLOSSARY@", glossary)
+        .replace("@WINDOWS_README@", win_readme)
+        .replace("@DOCKER_DOC@", docker_doc),
+    )
+    write_text(docs / "onboarding.md", read_text(templates / "onboarding.md").replace("@WINDOWS_README@", win_readme))
 
     context = dst / "CONTEXT.md"
     if flat:
@@ -24,18 +32,19 @@ def _service_overview(dst: Path, flat: bool, port: int) -> None:
 
     readme = read_text(dst / "README.md").replace("# MCP Service Template", "# MCP 工具服务")
     readme = readme.replace("单进程 MCP 服务模板", "单进程 MCP 服务")
+    readme = readme.replace("](backend/", "](").replace("backend/src/app/modules/demo/", "src/app/modules/demo/")
     readme = readme.replace("业务模块直接替换 `src/app/modules/demo/`。",
                             "替换 `src/app/modules/demo/` 时参照[业务接入](docs/onboarding.md)。")
     write_text(dst / "README.md", readme)
 
-    rules = read_text(dst / "AGENTS.md")
+    rules = read_text(dst / "AGENTS.md").replace("](../docs/", "](docs/")
     # Upstream places the audit rule after the last skills subsection without a heading.
     rules = re.sub(r"(?m)^## Agent skills\n\n(?:### (?:Issue tracker|Triage labels|Domain docs)\n\n"
                    r".+\]\(docs/agents/[\w-]+\.md\)。\n+){3}",
                    "", rules)
     if "## Agent skills" in rules:
         raise ValueError("MCP 的 AGENTS.md 协作章节已变化，请核对上游文档结构")
-    rules = re.sub(r"(?m)^本目录是一个单进程 MCP 服务模板.*$",
+    rules = re.sub(r"(?m)^本目录是一个单进程 MCP 服务(?:模板)?.*$",
                    "本目录运行单进程 MCP 服务，示例模块位于 `src/app/modules/demo/`。", rules)
     rules = re.sub(r"(?m)^- 派生工程先读 .*$",
                    "- 以 `application.json` 为工程身份，保留 `template.json` 和锁文件。开发前阅读"
@@ -49,7 +58,7 @@ def _service_overview(dst: Path, flat: bool, port: int) -> None:
 
 
 def _technical_guides(docs: Path, port: int) -> None:
-    guide = read_text(docs / "guide.md")
+    guide = read_text(docs / "guide.md").replace("](../backend/", "](../")
     guide = re.sub(r"\A# Python MCP Template\n\n单进程 MCP 服务模板.*",
                    "# MCP 运行与配置\n\n服务使用一个 ASGI 应用和一个 `/mcp` 入口，默认直连，可选 Nacos 注册。", guide)
     guide = guide.replace("mcp-service-template/", "./").replace("派生与注册指南", "业务接入")
@@ -100,12 +109,26 @@ def _equipment_docs(example: Path) -> None:
     write_text(example, equipment)
 
 
+def _mcp_service_root(source: Path) -> Path:
+    backend = source / "backend"
+    if (backend / "scripts/template.py").is_file() or (backend / "template.json").is_file():
+        return backend
+    return source
+
+
 def export_mcp(root: Path, source: Path, manifest: dict) -> None:
     part = manifest["components"]["mcp"]
     project = manifest["project"]
     dst = root / part["dir"]
     spec = contract("mcp")
-    copy_tree(source, dst, spec.get("include"), exclude=tuple(spec.get("exclude", ())))
+    exclude = tuple(spec.get("exclude", ()))
+    service_root = _mcp_service_root(source)
+    copy_tree(service_root, dst, spec.get("include"), exclude=exclude)
+    if service_root != source:
+        shared = [name for name in ("docs", "examples", "CONTEXT.md", "README.md")
+                  if (source / name).exists() and not (dst / name).exists()]
+        if shared:
+            copy_tree(source, dst, shared, exclude=exclude)
     _service_overview(dst, dst == root, part["ports"]["http"])
     _technical_guides(dst / "docs", part["ports"]["http"])
     _equipment_docs(dst / "examples/equipment/README.md")

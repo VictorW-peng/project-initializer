@@ -19,7 +19,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" doctor "<业务仓>" --json
 
 - **`errors`（必须修复）**：
   - 清单缺失或结构非法（含同源组件 `source_commit` 不一致）；
-  - 必需组件目录、统一入口（`service.sh`/`service.ps1`）或传统入口（`start.sh`/`windows/start.ps1` 等）缺失；
+  - 必需组件目录、统一入口（`service.sh`/`service.ps1`，过渡兼容 `dev.sh`/`dev.ps1`）或传统入口（`start.sh`/`windows/start.ps1` 等）缺失；
   - 禁止目录或私有配置（如 Agent 的 `.env.local`）误入交付范围或 Git 索引——提醒移除跟踪并轮换凭据，**严禁读取或打印凭据值**；
   - 同机端口冲突、Markdown 相对链接断链、React + Agent 接线缺失或代理顺序错误、MCP `APP_SERVICE_VERSION` 与契约快照不一致。
 - **`warnings`（集成待办）**：

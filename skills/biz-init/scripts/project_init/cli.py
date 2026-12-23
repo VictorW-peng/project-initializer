@@ -36,17 +36,22 @@ def parser():
     check.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
     src_cmd = sub.add_parser("sources", help="查看当前生效的模板来源与仓库地址（输出 JSON）")
     src_cmd.add_argument("--sources", type=Path)
-    diff = sub.add_parser("template-diff", help="对已安装组件执行通用三方文件哈希比对（输出 JSON）")
+    diff = sub.add_parser("template-diff", help="扫描模板变更、业务侧框架改动与影响面信号（输出 JSON）")
     diff.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
     diff.add_argument("--target", type=Path, default=Path.cwd())
     diff.add_argument("--ref", help="目标分支、tag 或 commit（默认取配置中的 ref）")
     diff.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
-    sync = sub.add_parser("template-sync", help="安全同步无冲突框架文件（输出 JSON）")
+    sync = sub.add_parser("template-sync", help="同步无冲突框架文件或按模板权威对齐框架层（输出 JSON）")
     sync.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
     sync.add_argument("--target", type=Path, default=Path.cwd())
     sync.add_argument("--to", required=True, help="目标分支、tag 或 commit")
     sync.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
     sync.add_argument("--dry-run", action="store_true")
+    sync.add_argument(
+        "--adopt-template",
+        action="store_true",
+        help="以新版模板为准对齐全部框架层（覆盖/清理业务侧框架改动，仍严格保护业务区、合并区与清单）",
+    )
     for cmd in (diff, sync):
         cmd.add_argument("--source-mode", choices=("local", "git"))
         cmd.add_argument("--sources", type=Path)
@@ -154,6 +159,7 @@ def main(argv=None):
             result = template_diff.sync_component(
                 root, args.role, args.to, configs, mode,
                 from_commit=args.from_commit, dry_run=args.dry_run,
+                adopt_template=args.adopt_template,
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0

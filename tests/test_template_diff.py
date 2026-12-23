@@ -264,6 +264,258 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(data["source"]["base_commit"], self.base_sha)
         self.assertEqual(data["source"]["target_commit"], self.target_sha)
 
+    def test_mcp_cross_layout_diff(self):
+        mcp_repo = self.work / "mcp-template"
+        mcp_repo.mkdir()
+        git(mcp_repo, "init", "-q", "-b", "main")
+        v1 = {
+            "src/app/main.py": "print('v1')\n",
+            "src/app/core/server.py": "server = 'v1'\n",
+            "src/app/modules/demo/mcp.py": "demo = 'v1'\n",
+            "docs/guide.md": "# guide v1\n",
+            "docs/adr/0001.md": "# adr\n",
+            "start.sh": "echo start\n",
+            "template.json": '{"version": "0.1.0"}\n',
+            "pyproject.toml": "[project]\nname = 'mcp'\n",
+        }
+        _write_files(mcp_repo, v1)
+        old_sha = _commit(mcp_repo, "mcp v1 root")
+
+        # Move service root into backend/ while keeping docs/ and examples/ at repo root.
+        for rel in ("src/app/main.py", "src/app/core/server.py", "src/app/modules/demo/mcp.py",
+                    "start.sh", "template.json", "pyproject.toml"):
+            (mcp_repo / rel).unlink()
+        v2 = {
+            "backend/src/app/main.py": "print('v1')\n",
+            "backend/src/app/core/server.py": "server = 'v2'\n",
+            "backend/src/app/modules/demo/mcp.py": "demo = 'v2'\n",
+            "backend/dev.sh": "echo dev\n",
+            "backend/Dockerfile": "FROM python:3.13\n",
+            "backend/template.json": '{"version": "0.2.0"}\n',
+            "backend/pyproject.toml": "[project]\nname = 'mcp'\nversion = '0.2.0'\n",
+            "docs/guide.md": "# guide v2\n",
+            "docs/docker.md": "# docker\n",
+            "docs/adr/0002.md": "# adr 2\n",
+        }
+        _write_files(mcp_repo, v2)
+        new_sha = _commit(mcp_repo, "mcp v2 backend")
+
+        target = self.work / "proj-mcp-cross"
+        plan = project_plan(target, "MCP 测试", "none", ["mcp"], project_id="demo", source_mode="local")
+        plan["sources"]["repos"] = {
+            "mcp": {"mode": "local", "ref": "main", "url": "https://example.invalid/mcp.git", "commit": old_sha},
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": None},
+        }
+        plan["components"]["mcp"]["source_commit"] = old_sha
+        for rel, content in v1.items():
+            if not rel.startswith("docs/adr/"):
+                write_text(target / "mcp" / rel, content)
+        write_text(target / "mcp/src/app/modules/demo/mcp.py", "custom biz tool\n")
+        write_json(target / MANIFEST, plan)
+
+        sources = self.work / "mcp-sources.json"
+        write_json(sources, {"mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": str(mcp_repo)}})
+        raw = self._cli("template-diff", "mcp", "--target", target, "--ref", "main", "--sources", sources)
+        data = json.loads(raw)
+        self.assertEqual(data["source"]["base_commit"], old_sha)
+        self.assertEqual(data["source"]["target_commit"], new_sha)
+        # main.py unchanged across layout move; server.py replaced; docs/adr excluded; modules protected.
+        all_text = json.dumps(data)
+        self.assertNotIn("main.py", all_text)
+        self.assertNotIn("docs/adr", all_text)
+        self.assertIn("mcp/src/app/core/server.py", data["safe_sync"]["replace"])
+        self.assertIn("mcp/dev.sh", data["safe_sync"]["add"])
+        self.assertIn("mcp/start.sh", data["safe_sync"]["delete"])
+        self.assertIn("mcp/docs/docker.md", data["safe_sync"]["add"])
+        self.assertIn("mcp/src/app/modules/demo/mcp.py", [p["path"] for p in data["protected_business"]])
+        self.assertIn("mcp/Dockerfile", [m["path"] for m in data["merge_files"]])
+        warnings = "\n".join(data["warnings"])
+        self.assertIn("dev.sh", warnings)
+        self.assertIn("Dockerfile", warnings)
+
+    def test_framework_overrides_and_impact_signals(self):
+        target, agent_dir = self._make_project(layout="monorepo", base="python-react", port=15099)
+        write_text(agent_dir / "app/framework/same.py", "local same\n")
+        write_text(agent_dir / "app/framework/conflict.py", "local conflict\n")
+        write_text(agent_dir / "app/framework/mod_del.py", "local mod_del\n")
+        (agent_dir / "app/framework/proj_del.py").unlink()
+        write_text(agent_dir / "app/framework/existing_new.py", "local existing\n")
+        write_text(agent_dir / "app/business/agent.py", "local business\n")
+        write_text(agent_dir / "pyproject.toml", "[project]\nname = 'local-agent'\n")
+
+        raw = self._cli("template-diff", "agent", "--target", target, "--ref", "main", "--sources", self.sources_file)
+        data = json.loads(raw)
+        self.assertNotIn(str(self.work), raw)
+        self.assertNotIn("secret-value", raw)
+
+        override_map = {item["path"]: item for item in data["framework_overrides"]}
+        self.assertEqual(data["summary"]["framework_overrides"], 5)
+        self.assertEqual(
+            set(override_map),
+            {
+                "agent/app/framework/same.py",
+                "agent/app/framework/conflict.py",
+                "agent/app/framework/mod_del.py",
+                "agent/app/framework/proj_del.py",
+                "agent/app/framework/existing_new.py",
+            },
+        )
+        self.assertEqual(override_map["agent/app/framework/same.py"]["reason"], "modified_in_project_only")
+        self.assertEqual(override_map["agent/app/framework/same.py"]["template_change"], "unchanged")
+        self.assertFalse(override_map["agent/app/framework/same.py"]["overlaps_template_change"])
+        self.assertEqual(override_map["agent/app/framework/same.py"]["adopt_action"], "replace")
+        self.assertEqual(override_map["agent/app/framework/conflict.py"]["adopt_action"], "replace")
+        self.assertEqual(override_map["agent/app/framework/mod_del.py"]["adopt_action"], "delete")
+        self.assertEqual(override_map["agent/app/framework/proj_del.py"]["adopt_action"], "add")
+        self.assertEqual(override_map["agent/app/framework/existing_new.py"]["adopt_action"], "replace")
+        self.assertTrue(override_map["agent/app/framework/conflict.py"]["overlaps_template_change"])
+
+        signals = data["impact_signals"]
+        expected_changed = (
+            data["summary"]["safe_add"]
+            + data["summary"]["safe_replace"]
+            + data["summary"]["safe_delete"]
+            + data["summary"]["conflicts"]
+        )
+        self.assertEqual(signals["framework_changed_files"], expected_changed)
+        self.assertIn("app/framework", signals["framework_areas"])
+        self.assertIn("frontend:core", signals["framework_areas"])
+        self.assertEqual(signals["framework_overrides_count"], 5)
+        self.assertIn("agent/pyproject.toml", signals["dependencies_changed"])
+        self.assertIn("agent/.env.example", signals["config_changed"])
+        self.assertIn("agent/app/framework/db/versions/0004_new_col.py", signals["migrations_added"])
+        self.assertIn("agent/service.sh", signals["entry_or_deploy_changed"])
+        self.assertIn("agent/start.sh", signals["entry_or_deploy_changed"])
+        self.assertTrue(signals["frontend_changed"])
+        self.assertIn("agent/app/business/agent.py", signals["business_reference_changed"])
+        self.assertIn("frontend/src/modules/agent/renderers/index.ts", signals["business_reference_changed"])
+
+        joined_warnings = "\n".join(data["warnings"])
+        self.assertIn("1 处上游未改、4 处与上游重叠", joined_warnings)
+
+    def test_diff_same_commit_harvest_check(self):
+        target, agent_dir = self._make_project(layout="flat", base="none", port=15002)
+        write_text(agent_dir / "app/framework/same.py", "local same\n")
+        (agent_dir / "app/framework/obsolete.py").unlink()
+        write_text(agent_dir / "app/business/agent.py", "local business\n")
+        write_text(agent_dir / "pyproject.toml", "[project]\nname = 'local-agent'\n")
+
+        raw = self._cli(
+            "template-diff", "agent", "--target", target, "--ref", self.base_sha, "--sources", self.sources_file,
+        )
+        data = json.loads(raw)
+        self.assertEqual(data["safe_sync"], {"add": [], "replace": [], "delete": []})
+        self.assertEqual(data["conflicts"], [])
+        override_map = {item["path"]: item for item in data["framework_overrides"]}
+        self.assertEqual(set(override_map), {"app/framework/same.py", "app/framework/obsolete.py"})
+        self.assertEqual(override_map["app/framework/same.py"]["reason"], "modified_in_project_only")
+        self.assertEqual(override_map["app/framework/same.py"]["adopt_action"], "replace")
+        self.assertEqual(override_map["app/framework/obsolete.py"]["reason"], "deleted_in_project_only")
+        self.assertEqual(override_map["app/framework/obsolete.py"]["adopt_action"], "add")
+
+    def test_sync_adopt_template_resets_framework_and_protects_boundaries(self):
+        target, agent_dir = self._make_project(layout="monorepo", base="python-react", port=15099)
+        write_text(agent_dir / "app/framework/same.py", "local same\n")
+        write_text(agent_dir / "app/framework/conflict.py", "local conflict\n")
+        write_text(agent_dir / "app/framework/mod_del.py", "local mod_del\n")
+        (agent_dir / "app/framework/proj_del.py").unlink()
+        write_text(agent_dir / "app/framework/existing_new.py", "local existing\n")
+        write_text(agent_dir / "app/business/agent.py", "local business\n")
+        write_text(agent_dir / "pyproject.toml", "[project]\nname = 'local-agent'\n")
+
+        protected_bytes = {
+            "manifest": (target / MANIFEST).read_bytes(),
+            "business": (agent_dir / "app/business/agent.py").read_bytes(),
+            "pyproject": (agent_dir / "pyproject.toml").read_bytes(),
+            "env_example": (agent_dir / ".env.example").read_bytes(),
+            "env_local": (agent_dir / ".env.local").read_bytes(),
+            "extra": (agent_dir / "my_extra_file.py").read_bytes(),
+        }
+        expected_overrides = [
+            "agent/app/framework/conflict.py",
+            "agent/app/framework/existing_new.py",
+            "agent/app/framework/mod_del.py",
+            "agent/app/framework/proj_del.py",
+            "agent/app/framework/same.py",
+        ]
+
+        dry = json.loads(self._cli(
+            "template-sync", "agent", "--target", target, "--to", self.target_sha,
+            "--sources", self.sources_file, "--adopt-template", "--dry-run",
+        ))
+        self.assertTrue(dry["dry_run"])
+        self.assertTrue(dry["adopt_template"])
+        self.assertEqual(dry["adopted_overrides"], expected_overrides)
+        self.assertEqual(dry["remaining"]["conflicts"], [])
+        self.assertEqual(dry["remaining"]["framework_overrides"], [])
+        self.assertEqual(read_text(agent_dir / "app/framework/same.py"), "local same\n")
+
+        applied = json.loads(self._cli(
+            "template-sync", "agent", "--target", target, "--to", self.target_sha,
+            "--sources", self.sources_file, "--adopt-template",
+        ))
+        self.assertFalse(applied["dry_run"])
+        self.assertTrue(applied["adopt_template"])
+        self.assertEqual(applied["adopted_overrides"], expected_overrides)
+        self.assertEqual(applied["remaining"]["conflicts"], [])
+        self.assertEqual(applied["remaining"]["framework_overrides"], [])
+
+        # All 5 framework overrides aligned to target v2.
+        self.assertEqual(read_text(agent_dir / "app/framework/same.py"), "same\n")
+        self.assertEqual(read_text(agent_dir / "app/framework/conflict.py"), "v2 conflict\n")
+        self.assertFalse((agent_dir / "app/framework/mod_del.py").exists())
+        self.assertEqual(read_text(agent_dir / "app/framework/proj_del.py"), "v2 proj_del\n")
+        self.assertEqual(read_text(agent_dir / "app/framework/existing_new.py"), "v2 existing_new\n")
+        self.assertEqual(read_text(agent_dir / "app/framework/core.py"), "v2 core\n")
+        self.assertEqual(read_text(agent_dir / "app/framework/new_feature.py"), "v2 new\n")
+        self.assertFalse((agent_dir / "app/framework/obsolete.py").exists())
+        self.assertTrue((agent_dir / "service.sh").is_file())
+        self.assertFalse((agent_dir / "start.sh").exists())
+
+        # Boundaries remain untouched byte-for-byte.
+        self.assertEqual((target / MANIFEST).read_bytes(), protected_bytes["manifest"])
+        self.assertEqual((agent_dir / "app/business/agent.py").read_bytes(), protected_bytes["business"])
+        self.assertEqual((agent_dir / "pyproject.toml").read_bytes(), protected_bytes["pyproject"])
+        self.assertEqual((agent_dir / ".env.example").read_bytes(), protected_bytes["env_example"])
+        self.assertEqual((agent_dir / ".env.local").read_bytes(), protected_bytes["env_local"])
+        self.assertEqual((agent_dir / "my_extra_file.py").read_bytes(), protected_bytes["extra"])
+
+        # Subsequent diff with aligned base sees zero remaining framework diffs.
+        after = json.loads(self._cli(
+            "template-diff", "agent", "--target", target,
+            "--from-commit", self.target_sha, "--ref", self.target_sha, "--sources", self.sources_file,
+        ))
+        self.assertEqual(after["safe_sync"], {"add": [], "replace": [], "delete": []})
+        self.assertEqual(after["conflicts"], [])
+        self.assertEqual(after["framework_overrides"], [])
+
+    def test_sync_adopt_template_rollback_on_failure(self):
+        target, agent_dir = self._make_project(layout="flat", base="none", port=15002)
+        write_text(agent_dir / "app/framework/same.py", "local same\n")
+        write_text(agent_dir / "app/framework/conflict.py", "local conflict\n")
+        same_before = (agent_dir / "app/framework/same.py").read_bytes()
+        conflict_before = (agent_dir / "app/framework/conflict.py").read_bytes()
+        obsolete_before = (agent_dir / "app/framework/obsolete.py").read_bytes()
+
+        real_unlink = Path.unlink
+
+        def flaky_unlink(path_self, missing_ok=False):
+            if path_self == agent_dir / "app/framework/obsolete.py":
+                raise OSError("simulated failure")
+            return real_unlink(path_self, missing_ok=missing_ok)
+
+        with patch.object(Path, "unlink", autospec=True, side_effect=flaky_unlink):
+            self._cli(
+                "template-sync", "agent", "--target", target, "--to", self.target_sha,
+                "--sources", self.sources_file, "--adopt-template", ok=False,
+            )
+
+        self.assertEqual((agent_dir / "app/framework/same.py").read_bytes(), same_before)
+        self.assertEqual((agent_dir / "app/framework/conflict.py").read_bytes(), conflict_before)
+        self.assertEqual((agent_dir / "app/framework/obsolete.py").read_bytes(), obsolete_before)
+        self.assertFalse((agent_dir / "app/framework/new_feature.py").exists())
+        self.assertFalse((agent_dir / "app/framework/db").exists())
+
     def test_standalone_cli_entrypoint_from_other_cwd(self):
         cli_path = SKILL_ROOT / "scripts/cli.py"
         env = dict(os.environ, PYTHONPATH="")

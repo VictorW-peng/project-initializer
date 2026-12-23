@@ -4,5 +4,33 @@
   "source_repo": "mcp",
   "source_subdir": ".",
   "exclude": ["docs/adr", "docs/agents", "docs/initialization.md", "docs/releases"],
-  "standards": ["python", "templates/service-feature-design.md"]
+  "standards": ["python", "templates/service-feature-design.md"],
+  "upgrade": {
+    "protected": [
+      "src/app/modules/**",
+      "application.json",
+      "docs/onboarding.md",
+      "docs/README.md",
+      "CONTEXT.md",
+      "docs/mcp-glossary.md"
+    ],
+    "merge": [
+      "pyproject.toml",
+      "uv.lock",
+      ".env.local",
+      ".env.test",
+      ".env.production",
+      "Dockerfile",
+      "compose.yaml",
+      "compose.override.yaml",
+      "AGENTS.md"
+    ],
+    "entry_globs": [
+      "*.sh",
+      "*.ps1",
+      "windows/*.ps1",
+      "Dockerfile",
+      "compose.yaml"
+    ]
+  }
 }

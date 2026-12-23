@@ -62,9 +62,13 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ..
 
 只读输出当前合并后的模板来源 JSON（`source_mode`、`user_config_path`、`user_config_exists` 及 `app`/`agent`/`mcp` 各自的 `url`、`ref`、`local_path`、`local_exists`），支持 `--sources <path>` 预览覆盖效果，方便在拉取前与用户核对 Git 地址或本地路径。
 
-### `template-diff` — 通用三方模板差异扫描
+### `template-diff` — 模板变更与影响面扫描
 
-对已安装组件（如 `agent`、`mcp`、`backend`、`algorithm`）按“旧基线 commit / 目标 ref / 业务现状”执行黑名单全量扫描与 SHA-256 三方比对，输出精简 JSON（`unchanged`、`safe_sync`、`conflicts`、`merge_files`、`protected_business`、`warnings`）。
+对已安装组件（如 `agent`、`mcp`、`backend`、`algorithm`）按“旧基线 commit / 目标 ref / 业务现状”执行黑名单全量扫描与 SHA-256 三方比对，输出精简 JSON：
+
+- 分类统计与清单：`unchanged`、`safe_sync`、`conflicts`、`framework_overrides`（含上游未改但业务改过的框架文件与重叠改动，带 `adopt_action`）、`merge_files`、`protected_business`；
+- `impact_signals`：自动汇总客观影响维度（`framework_changed_files`、`framework_areas`、`framework_overrides_count`、`dependencies_changed`、`config_changed`、`migrations_added`、`entry_or_deploy_changed`、`frontend_changed`、`business_reference_changed`），供升级评估做风险评级和定向回归；
+- `warnings`：业务侧框架改动沉淀提醒、外层入口脚本增删、新增迁移文件及前端模块变更提示。
 
 | 选项 | 用法 |
 | --- | --- |
@@ -74,11 +78,11 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ..
 | `--from-commit` | 旧基线 commit（仅在清单缺少 `source_commit` 时兜底使用）。 |
 | `--source-mode` / `--sources` | 覆盖取源模式与配置。 |
 
-分区规则默认取 `skills/biz-init/assets/manifests/<template>.json` 中的可选 `upgrade` 段，并在目标模板 `template.json` 声明了可选 `upgrade` 字段时自动叠加。外层入口脚本增删、新增 `/versions/` 或 `/migrations/` 迁移文件、前端模块变更均输出非阻断 `warnings`。
+分区规则默认取 `skills/biz-init/assets/manifests/<template>.json` 中的可选 `upgrade` 段，并在目标模板 `template.json` 声明了可选 `upgrade` 字段时自动叠加。
 
-### `template-sync` — 安全同步无冲突框架文件
+### `template-sync` — 同步框架文件 / 按模板权威对齐
 
-使用与 `template-diff` 相同的三方校验逻辑，在写入前实时重算硬盘哈希，**仅同步 `safe_sync` 中无冲突的框架文件**（新增、替换、删除及清理变空子目录），失败时完整回滚。
+使用与 `template-diff` 相同的三方校验逻辑，在写入前实时重算硬盘哈希，失败时完整回滚。默认保守模式**仅同步 `safe_sync` 中无冲突的框架文件**；加上 `--adopt-template` 后则**以新版模板为准对齐全部框架层**（将 `framework_overrides` 中的改动按 `adopt_action` 覆盖/恢复/清理，并在输出 `adopted_overrides` 中逐项列出）。
 
 | 选项 | 用法 |
 | --- | --- |
@@ -86,10 +90,11 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ..
 | `--target` | 业务仓路径，默认当前目录。 |
 | `--to` | 必填，目标分支、tag 或 commit。 |
 | `--from-commit` | 旧基线 commit（清单缺失时兜底）。 |
-| `--dry-run` | 仅输出 `planned` 与 `remaining`，不修改任何文件。 |
+| `--dry-run` | 仅输出 `planned`、`adopted_overrides` 与 `remaining`，不修改任何文件。 |
+| `--adopt-template` | 模板权威模式：以新版模板为准对齐全部框架层，覆盖/清理业务侧框架改动（含上游未改但业务改过的框架文件）。仅在阶段 1 评估并经用户确认后使用。 |
 | `--source-mode` / `--sources` | 覆盖取源模式与配置。 |
 
-`template-sync` **严禁修改**业务保护区（`protected_business`）、合并区（`merge_files`）、冲突文件（`conflicts`）、私有 `.env.*` 和 `project-manifest.json`。所有适用验证通过后，再由施工方更新清单中的来源 commit。
+无论是否开启 `--adopt-template`，`template-sync` **严禁修改**业务保护区（`protected_business`）、合并区（`merge_files`）、业务无关自建文件、私有 `.env.*` 和 `project-manifest.json`。所有适用验证通过后，再由施工方更新清单中的来源 commit。
 
 ## 业务仓本地运行与版本兼容
 

@@ -100,9 +100,10 @@ def inspect_component(root, role, part, m, visible, report):
         errors.append(f"缺少组件目录 {directory}")
         return
     entries = ["AGENTS.md"]
-    has_unified = (dst / "service.sh").is_file() or (dst / "service.ps1").is_file()
-    if has_unified:
+    if (dst / "service.sh").is_file() or (dst / "service.ps1").is_file():
         entries += ["service.sh", "service.ps1"]
+    elif (dst / "dev.sh").is_file() or (dst / "dev.ps1").is_file():
+        entries += ["dev.sh", "dev.ps1"]
     else:
         entries += ["start.sh", "stop.sh", "windows/start.ps1", "windows/stop.ps1"]
         if "initializer" in m:

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | **`biz-init`** | [skills/biz-init/](skills/biz-init/) | 对话式新建业务项目（带选项介绍与序号表格，含共享确定性底座 `scripts/` 与 `assets/`） |
 | **`biz-add`** | [skills/biz-add/](skills/biz-add/) | 向已有 `monorepo` 单仓追加 `agent` / `algorithm` / `mcp` |
-| **`biz-upgrade`** | [skills/biz-upgrade/](skills/biz-upgrade/) | 通用上游模板升级（三方哈希扫描 → 业务仓改造方案 → 独立分支安全同步与验收） |
+| **`biz-upgrade`** | [skills/biz-upgrade/](skills/biz-upgrade/) | 通用上游模板升级（影响面评估与回归清单 → 暂不升/先沉淀/按模板对齐框架 → 独立分支验收） |
 | **`biz-doctor`** | [skills/biz-doctor/](skills/biz-doctor/) | 只读离线项目体检与排查 |
 
 > 导出与升级均采用**黑名单排除模式**，并自动兼容模板的统一脚本（`service.sh`/`service.ps1`）与传统脚本（`start.sh`/`windows/start.ps1`），上游模板 `main` 新增或重构脚本无需修改 Skill 即可直接拉取。
@@ -37,7 +37,7 @@ done
 
 1. **新建项目（`/biz-init`）**：新建空工作目录并用 Coding Agent 打开，调用 `biz-init`，按带序号的配置表确认项目类型、扩展能力和端口即可完成初始化。
 2. **追加能力（`/biz-add`）**：打开已有单仓业务项目，调用 `biz-add` 追加 `agent`、`algorithm` 或 `mcp`。
-3. **模板升级（`/biz-upgrade`）**：打开已有业务项目，调用 `biz-upgrade` 先输出改造方案到 `docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 项目可指定 `.scratch/...`），确认后开分支执行同步与验证。
+3. **模板升级（`/biz-upgrade`）**：打开已有业务项目，调用 `biz-upgrade` 先输出含影响面、框架沉淀检查与回归清单的决策单到 `docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 项目可指定 `.scratch/...`），再从「暂不升级 / 先沉淀再升级 / 按新版模板对齐升级」中选择出口。
 4. **离线体检（`/biz-doctor`）**：打开业务项目，调用 `biz-doctor` 执行离线静态检查。
 
 直接命令行调用方式见 [docs/cli.md](docs/cli.md)。

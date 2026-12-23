@@ -10,6 +10,31 @@ from .common import blocked, check_path, contract, read_json, set_env
 from .source import resolve_revisions
 
 
+DEPENDENCY_FILES = {"pyproject.toml", "uv.lock", "package.json", "package-lock.json", "pom.xml"}
+CONFIG_FILES = {
+    ".env.example", ".env.local", ".env.test", ".env.production",
+    "application.yml", "application.yaml", "application.properties",
+}
+DEFAULT_ENTRY_GLOBS = [
+    "*.sh", "*.ps1", "windows/*.ps1", "Dockerfile", "compose.yaml", "compose.override.yaml",
+]
+
+
+def _is_dependency_file(inner: str) -> bool:
+    name = Path(inner).name
+    return name in DEPENDENCY_FILES or (name.startswith("requirements") and name.endswith(".txt"))
+
+
+def _is_config_file(inner: str) -> bool:
+    return Path(inner).name in CONFIG_FILES
+
+
+def _area_key(scope: str, inner: str) -> str:
+    parts = inner.split("/")
+    area = "." if len(parts) == 1 else "/".join(parts[:-1][:3])
+    return f"frontend:{area}" if scope == "frontend" else area
+
+
 def _safe_target(root: Path, relative: str) -> Path:
     current = root
     for part in Path(relative).parts:
@@ -85,14 +110,34 @@ def _denoise(tree: Path, role: str, spec: dict, manifest: dict) -> None:
             set_env(env_example, {"SERVER_PORT": manifest["components"][role]["ports"]["http"]})
 
 
-def _scan_tree(root: Path, *, agent: bool) -> dict[str, Path]:
+def _is_excluded(rel: str, exclude: tuple[str, ...]) -> bool:
+    for item in exclude:
+        item = item.rstrip("/")
+        if rel == item or rel.startswith(item + "/"):
+            return True
+    return False
+
+
+def _resolve_service_root(tree: Path, spec: dict) -> Path:
+    if spec.get("id") == "mcp":
+        backend = tree / "backend"
+        if (backend / "scripts/template.py").is_file() or (backend / "template.json").is_file():
+            return backend
+    return tree / spec["source_subdir"]
+
+
+def _scan_tree(root: Path, *, agent: bool, exclude: tuple[str, ...] = ()) -> dict[str, Path]:
     if not root.is_dir():
         return {}
     found: dict[str, Path] = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         current = Path(dirpath)
         check_path(current)
-        dirnames[:] = sorted(d for d in dirnames if not blocked(d, agent))
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not blocked(d, agent)
+            and not _is_excluded((current / d).relative_to(root).as_posix(), exclude)
+        )
         for name in sorted(filenames):
             if blocked(name, agent):
                 continue
@@ -100,16 +145,30 @@ def _scan_tree(root: Path, *, agent: bool) -> dict[str, Path]:
             check_path(path)
             if path.is_file():
                 rel = path.relative_to(root).as_posix()
-                found[rel] = path
+                if not _is_excluded(rel, exclude):
+                    found[rel] = path
     return found
 
 
 def _collect_scope_maps(tree: Path, part: dict, spec: dict, *, agent: bool) -> dict[str, tuple[str, str, Path]]:
     mapping: dict[str, tuple[str, str, Path]] = {}
-    backend_root = tree / spec["source_subdir"]
+    exclude = tuple(spec.get("exclude", ()))
+    backend_root = _resolve_service_root(tree, spec)
     backend_prefix = "" if part["dir"] == "." else part["dir"].rstrip("/") + "/"
-    for inner, path in _scan_tree(backend_root, agent=agent).items():
+    for inner, path in _scan_tree(backend_root, agent=agent, exclude=exclude).items():
         mapping[backend_prefix + inner] = ("backend", inner, path)
+    if spec.get("id") == "mcp" and backend_root != tree:
+        for name in ("docs", "examples", "CONTEXT.md", "README.md"):
+            shared_path = tree / name
+            if shared_path.is_dir():
+                for inner, path in _scan_tree(shared_path, agent=agent).items():
+                    rel = f"{name}/{inner}"
+                    if _is_excluded(rel, exclude):
+                        continue
+                    mapping.setdefault(backend_prefix + rel, ("backend", rel, path))
+            elif shared_path.is_file() and not _is_excluded(name, exclude):
+                check_path(shared_path)
+                mapping.setdefault(backend_prefix + name, ("backend", name, shared_path))
     if part.get("frontend_dir") and spec.get("frontend"):
         front_root = tree / spec["frontend"]
         front_prefix = part["frontend_dir"].rstrip("/") + "/"
@@ -153,16 +212,26 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
 
     base_map = _collect_scope_maps(trees["base"], part, spec, agent=is_agent)
     target_map = _collect_scope_maps(trees["target"], part, spec, agent=is_agent)
-    protected, merge, entry_globs = _load_rules(spec, trees["target"] / spec["source_subdir"])
+    protected, merge, entry_globs = _load_rules(spec, _resolve_service_root(trees["target"], spec))
 
     unchanged = 0
     safe_sync = {"add": [], "replace": [], "delete": []}
     conflicts = []
+    framework_overrides = []
     merge_files = []
     protected_business = []
     entry_changes = []
+    entry_or_deploy_changed = []
+    dependencies_changed = []
+    config_changed = []
     migration_additions = []
+    framework_areas: dict[str, int] = {}
     frontend_changed = False
+    effective_entry_globs = entry_globs or DEFAULT_ENTRY_GLOBS
+
+    def _record_area(scope_name: str, inner_path: str) -> None:
+        key = _area_key(scope_name, inner_path)
+        framework_areas[key] = framework_areas.get(key, 0) + 1
 
     for rel in sorted(base_map.keys() | target_map.keys()):
         base_entry = base_map.get(rel)
@@ -170,8 +239,24 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         scope, inner, _ = target_entry or base_entry
         base_hash = _sha256(base_entry[2]) if base_entry else None
         target_hash = _sha256(target_entry[2]) if target_entry else None
+        is_protected = _match_any(scope, inner, protected)
+        is_merge = _match_any(scope, inner, merge)
         if base_hash == target_hash:
-            unchanged += 1
+            if is_protected or is_merge:
+                unchanged += 1
+                continue
+            ours_path = _safe_target(target, rel)
+            ours_hash = _sha256(ours_path) if ours_path.is_file() else None
+            if ours_hash == base_hash:
+                unchanged += 1
+            else:
+                framework_overrides.append({
+                    "path": rel,
+                    "reason": "deleted_in_project_only" if ours_hash is None else "modified_in_project_only",
+                    "template_change": "unchanged",
+                    "overlaps_template_change": False,
+                    "adopt_action": "add" if ours_hash is None else "replace",
+                })
             continue
 
         if base_hash is None:
@@ -183,6 +268,12 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
 
         if scope == "frontend":
             frontend_changed = True
+        if _is_dependency_file(inner):
+            dependencies_changed.append(rel)
+        if _is_config_file(inner):
+            config_changed.append(rel)
+        if _match_any(scope, inner, effective_entry_globs) or _match_pattern(inner, "deploy/**"):
+            entry_or_deploy_changed.append(rel)
         if change in ("added", "deleted") and _match_any(scope, inner, entry_globs):
             entry_changes.append(f"{rel} ({change})")
         if change == "added" and ("/versions/" in f"/{inner}" or "/migrations/" in f"/{inner}"):
@@ -191,14 +282,14 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         ours_path = _safe_target(target, rel)
         ours_hash = _sha256(ours_path) if ours_path.is_file() else None
 
-        if _match_any(scope, inner, protected):
+        if is_protected:
             protected_business.append({
                 "path": rel,
                 "template_change": change,
                 "exists_in_project": ours_hash is not None,
             })
             continue
-        if _match_any(scope, inner, merge):
+        if is_merge:
             merge_files.append({
                 "path": rel,
                 "template_change": change,
@@ -212,28 +303,73 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         if base_hash is None:
             if ours_hash is None:
                 safe_sync["add"].append(rel)
+                _record_area(scope, inner)
             elif ours_hash == target_hash:
                 unchanged += 1
             else:
-                conflicts.append({"path": rel, "reason": "added_in_template_and_exists_in_project"})
+                reason = "added_in_template_and_exists_in_project"
+                conflicts.append({"path": rel, "reason": reason})
+                framework_overrides.append({
+                    "path": rel,
+                    "reason": reason,
+                    "template_change": change,
+                    "overlaps_template_change": True,
+                    "adopt_action": "replace",
+                })
+                _record_area(scope, inner)
         elif target_hash is None:
             if ours_hash is None:
                 unchanged += 1
             elif ours_hash == base_hash:
                 safe_sync["delete"].append(rel)
+                _record_area(scope, inner)
             else:
-                conflicts.append({"path": rel, "reason": "deleted_in_template_but_modified_in_project"})
+                reason = "deleted_in_template_but_modified_in_project"
+                conflicts.append({"path": rel, "reason": reason})
+                framework_overrides.append({
+                    "path": rel,
+                    "reason": reason,
+                    "template_change": change,
+                    "overlaps_template_change": True,
+                    "adopt_action": "delete",
+                })
+                _record_area(scope, inner)
         else:
             if ours_hash == target_hash:
                 unchanged += 1
             elif ours_hash == base_hash:
                 safe_sync["replace"].append(rel)
+                _record_area(scope, inner)
             elif ours_hash is None:
-                conflicts.append({"path": rel, "reason": "deleted_in_project_but_modified_in_template"})
+                reason = "deleted_in_project_but_modified_in_template"
+                conflicts.append({"path": rel, "reason": reason})
+                framework_overrides.append({
+                    "path": rel,
+                    "reason": reason,
+                    "template_change": change,
+                    "overlaps_template_change": True,
+                    "adopt_action": "add",
+                })
+                _record_area(scope, inner)
             else:
-                conflicts.append({"path": rel, "reason": "modified_in_both"})
+                reason = "modified_in_both"
+                conflicts.append({"path": rel, "reason": reason})
+                framework_overrides.append({
+                    "path": rel,
+                    "reason": reason,
+                    "template_change": change,
+                    "overlaps_template_change": True,
+                    "adopt_action": "replace",
+                })
+                _record_area(scope, inner)
 
     warnings = []
+    if framework_overrides:
+        non_overlap = sum(1 for item in framework_overrides if not item["overlaps_template_change"])
+        overlap = len(framework_overrides) - non_overlap
+        warnings.append(
+            f"检测到 {len(framework_overrides)} 处业务侧框架层改动（其中 {non_overlap} 处上游未改、{overlap} 处与上游重叠），按模板覆盖前请先评估是否需沉淀回模板。"
+        )
     if entry_changes:
         warnings.append(
             f"检测到外层入口文件增删：{', '.join(entry_changes)}，施工时请核对项目根 scripts/、deploy/ 及 doctor 约定。"
@@ -263,12 +399,27 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
             "safe_replace": len(safe_sync["replace"]),
             "safe_delete": len(safe_sync["delete"]),
             "conflicts": len(conflicts),
+            "framework_overrides": len(framework_overrides),
             "merge_files": len(merge_files),
             "protected_business": len(protected_business),
+        },
+        "impact_signals": {
+            "framework_changed_files": (
+                len(safe_sync["add"]) + len(safe_sync["replace"]) + len(safe_sync["delete"]) + len(conflicts)
+            ),
+            "framework_areas": dict(sorted(framework_areas.items())),
+            "framework_overrides_count": len(framework_overrides),
+            "dependencies_changed": dependencies_changed,
+            "config_changed": config_changed,
+            "migrations_added": migration_additions,
+            "entry_or_deploy_changed": entry_or_deploy_changed,
+            "frontend_changed": frontend_changed,
+            "business_reference_changed": [item["path"] for item in protected_business],
         },
         "warnings": warnings,
         "safe_sync": safe_sync,
         "conflicts": conflicts,
+        "framework_overrides": framework_overrides,
         "merge_files": merge_files,
         "protected_business": protected_business,
     }
@@ -285,24 +436,50 @@ def diff_component(target: Path, role: str, target_ref: str | None, configs: dic
 
 
 def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode: str,
-                   *, from_commit: str | None = None, dry_run: bool = False) -> dict:
+                   *, from_commit: str | None = None, dry_run: bool = False,
+                   adopt_template: bool = False) -> dict:
     with TemporaryDirectory(prefix=".project-sync-") as folder:
         result, resolved_target, part, target_map = _prepare(
             target, role, to_commit, configs, mode, Path(folder), from_commit=from_commit,
         )
         safe_sync = result["safe_sync"]
-        applied = {"added": [], "replaced": [], "deleted": []}
-        remaining = {
-            "conflicts": result["conflicts"],
-            "merge_files": result["merge_files"],
-            "protected_business": result["protected_business"],
+        effective_sync = {
+            "add": list(safe_sync["add"]),
+            "replace": list(safe_sync["replace"]),
+            "delete": list(safe_sync["delete"]),
         }
+        adopted_overrides: list[str] = []
+        if adopt_template:
+            for item in result["framework_overrides"]:
+                action = item["adopt_action"]
+                rel = item["path"]
+                effective_sync[action].append(rel)
+                adopted_overrides.append(rel)
+            for action in ("add", "replace", "delete"):
+                effective_sync[action] = sorted(dict.fromkeys(effective_sync[action]))
+            adopted_overrides = sorted(dict.fromkeys(adopted_overrides))
+            remaining = {
+                "conflicts": [],
+                "framework_overrides": [],
+                "merge_files": result["merge_files"],
+                "protected_business": result["protected_business"],
+            }
+        else:
+            remaining = {
+                "conflicts": result["conflicts"],
+                "framework_overrides": result["framework_overrides"],
+                "merge_files": result["merge_files"],
+                "protected_business": result["protected_business"],
+            }
+        applied = {"added": [], "replaced": [], "deleted": []}
         if dry_run:
             return {
                 "dry_run": True,
+                "adopt_template": adopt_template,
                 "source": result["source"],
                 "applied": applied,
-                "planned": safe_sync,
+                "planned": effective_sync,
+                "adopted_overrides": adopted_overrides,
                 "remaining": remaining,
                 "warnings": result["warnings"],
             }
@@ -316,7 +493,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
             stop_dirs.add(frontend_root)
 
         try:
-            for rel in safe_sync["add"]:
+            for rel in effective_sync["add"]:
                 dst = _safe_target(resolved_target, rel)
                 if os.path.lexists(dst):
                     raise ValueError(f"目标文件已变化，中止同步 {rel}")
@@ -333,7 +510,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
                     dst.chmod(src.stat().st_mode & 0o777)
                 applied["added"].append(rel)
 
-            for rel in safe_sync["replace"]:
+            for rel in effective_sync["replace"]:
                 dst = _safe_target(resolved_target, rel)
                 if not dst.is_file():
                     raise ValueError(f"目标文件已缺失，中止同步 {rel}")
@@ -346,7 +523,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
                     dst.chmod(src.stat().st_mode & 0o777)
                 applied["replaced"].append(rel)
 
-            for rel in safe_sync["delete"]:
+            for rel in effective_sync["delete"]:
                 dst = _safe_target(resolved_target, rel)
                 if not dst.is_file():
                     raise ValueError(f"目标文件已缺失，中止同步 {rel}")
@@ -379,8 +556,10 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
 
         return {
             "dry_run": False,
+            "adopt_template": adopt_template,
             "source": result["source"],
             "applied": applied,
+            "adopted_overrides": adopted_overrides,
             "remaining": remaining,
             "warnings": result["warnings"],
         }

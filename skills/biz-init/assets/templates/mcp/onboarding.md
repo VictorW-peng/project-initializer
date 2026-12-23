@@ -1,6 +1,6 @@
 # 接入业务工具
 
-在 MCP 服务目录下操作。先按[运行与配置](guide.md)准备 Python 和 uv，Windows 使用 [PowerShell 脚本](../windows/README.md)。下面以订单查询为例，完整的多数据源实现见[设备巡检示例](../examples/equipment/README.md)。
+在 MCP 服务目录下操作。先按[运行与配置](guide.md)准备 Python 和 uv，Windows 使用 [PowerShell 脚本](@WINDOWS_README@)。下面以订单查询为例，完整的多数据源实现见[设备巡检示例](../examples/equipment/README.md)。
 
 ## 声明并注册工具
 
