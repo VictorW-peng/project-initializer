@@ -1,5 +1,4 @@
-"""Export the four app templates. The algorithm uses the Python service contract."""
-import html
+"""Export the five independent app-project-templates components."""
 import json
 from pathlib import Path
 import re
@@ -7,7 +6,7 @@ import re
 from ..common import (
     ENVIRONMENTS, contract, copy_tree, read_json, read_text, set_env, write_json, write_text,
 )
-from .app_docs import service_docs, web_docs
+from .app_docs import frontend_docs, java_backend_docs, python_backend_docs, service_docs
 
 
 def _edit(path: Path, changes: dict[str, str]) -> None:
@@ -20,241 +19,332 @@ def _edit(path: Path, changes: dict[str, str]) -> None:
     write_text(path, re.sub(pattern, lambda m: changes[m[0]], body))
 
 
+def _sub(path: Path, pattern: str, replacement: str, *, flags: int = 0, count: int = 1) -> None:
+    body = read_text(path)
+    updated, n = re.subn(pattern, lambda _: replacement, body, count=count, flags=flags)
+    if not n:
+        raise ValueError(f"{path} 缺少模板匹配 {pattern!r}")
+    write_text(path, updated)
+
+
 def _ports(path: Path, values: dict[int, int]) -> None:
-    # Match both old ports in one pass, so swapping them works too.
+    if not values or not path.is_file():
+        return
     pattern = r"\b(?:" + "|".join(map(str, values)) + r")\b"
     lines = read_text(path).splitlines(keepends=True)
     for index, line in enumerate(lines):
         if path.name.startswith(".env.") and not line.startswith("#"):
-            continue  # Actual environment assignments are handled by set_env.
-        if re.search(r"(?i)port|127\\?\.0|localhost|端口|后端", line):
+            continue
+        if re.search(r"(?i)port|127\\?\.0|localhost|expose|http|端口|后端|前端|服务|target", line):
             lines[index] = re.sub(pattern, lambda m: str(values[int(m[0])]), line)
     write_text(path, "".join(lines))
 
 
-def _frontend(front: Path, spec: dict, project: dict, port: int, backend_port: int) -> None:
+def _write_app_identity(dest: Path, name: str, version: str, project_dir: str, source_commit: str | None) -> None:
+    tpl_path = dest / "template.json"
+    if not tpl_path.is_file():
+        return
+    tpl = read_json(tpl_path)
+    write_json(dest / "application.json", {
+        "name": name,
+        "version": version,
+        "project_dir": project_dir,
+        "template": tpl["repository"],
+        "template_dir": tpl["directory"],
+        "baseline": {
+            "version": tpl["version"],
+            "commit": source_commit or "",
+        },
+    })
+
+
+def _python_package(dest: Path, old: str, name: str, version: str) -> None:
+    """Update only the virtual root project metadata in pyproject.toml and uv.lock."""
+    _sub(
+        dest / "pyproject.toml",
+        rf'(?m)^(\[project\]\r?\n)name = "{re.escape(old)}"\r?\nversion = "[^"]+"',
+        f'[project]\nname = "{name}"\nversion = "{version}"',
+    )
+    _sub(
+        dest / "uv.lock",
+        rf'(?m)^name = "{re.escape(old)}"\r?\nversion = "[^"]+"\r?\nsource = \{{ virtual = "\." \}}',
+        f'name = "{name}"\nversion = "{version}"\nsource = {{ virtual = "." }}',
+    )
+
+
+def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict) -> None:
+    project = manifest["project"]
+    component = manifest["components"]["frontend"]
+    port = component["ports"]["http"]
+    old_port = spec["original_port"]
+    has_backend = "backend" in manifest["components"]
+    backend_port = manifest["components"]["backend"]["ports"]["http"] if has_backend else 15011
+
     identity = {key: project[key] for key in ("id", "name", "version")}
-    package = {"name": f"{identity['id']}-frontend", "version": identity["version"]}
-    metadata = read_json(front / "package.json")
+    package_name = f"{identity['id']}-frontend"
+    package = {"name": package_name, "version": identity["version"]}
+    metadata = read_json(dest / "package.json")
     metadata.update(package, description=identity["name"])
-    write_json(front / "package.json", metadata)
-    lock = read_json(front / "package-lock.json")
+    write_json(dest / "package.json", metadata)
+    lock = read_json(dest / "package-lock.json")
     lock.update(package)
     lock["packages"][""].update(package)
-    write_json(front / "package-lock.json", lock)
+    write_json(dest / "package-lock.json", lock)
 
-    integration = front / "public/integration/manifest.json"
+    integration = dest / "public/integration/manifest.json"
     config = read_json(integration)
     config.update(appId=identity["id"], name=identity["name"], version=identity["version"],
                   description=identity["name"])
     write_json(integration, config)
-    api = front / "openapi/openapi.json"
-    schema = read_json(api)
-    old = spec["original_frontend_port"]
-    if spec["id"] == "java-react":
-        write_json(front / "project.json", {"id": identity["id"], "name": identity["name"]})
-        schema["info"]["contact"]["name"] = identity["name"]
-        schema["info"]["version"] = "版本号:" + identity["version"]
-        schema["servers"][0]["url"] = f"http://127.0.0.1:{backend_port}/api"
-        # Upstream restricts IDs to a leading letter, whereas the CLI also allows digits.
-        _edit(front / "src/shared/config/project-identity.ts", {
-            "^[a-z][a-z0-9-]{0,63}$": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-            "name: z.string().trim().min(1).max(100)": "name: z.string().trim().min(1)",
-        })
-        for test in ("auth-runtime", "token-store"):
-            _edit(front / f"tests/unit/{test}.test.ts", {"'java-react-template.": f"'{identity['id']}."})
-        _ports(front / "scripts/manage-dev-service.ps1", {old: port})
-        _ports(front / "scripts/sync-openapi.mjs", {spec["original_port"]: backend_port})
-        _ports(front / "src/shared/config/app-config.ts", {old: port})
-        _ports(front / "docs/deployment.md", {spec["original_port"]: backend_port})
-    else:
-        schema["info"].update(title=f"{identity['id']}-backend", version=identity["version"])
-        _edit(front / "index.html", {
-            "<title>Python React Template</title>": f"<title>{html.escape(identity['name'])}</title>"
-        })
-        for test in ("app", "deployment-paths", "visual-accessibility"):
-            _edit(front / f"tests/e2e/{test}.spec.ts", {
-                "'Python React Template'": json.dumps(identity["name"], ensure_ascii=False)
-            })
-        runtime_files = [front / f"runtime-config/runtime-config.{env}.json" for env in ENVIRONMENTS]
-        for path in [front / "public/runtime-config.json", *runtime_files]:
-            runtime = read_json(path)
-            runtime["app"].update(identity)
+
+    runtime_files = [dest / f"runtime-config/runtime-config.{env}.json" for env in ENVIRONMENTS]
+    for path in [dest / "public/runtime-config.json", *runtime_files]:
+        if not path.is_file():
+            continue
+        runtime = read_json(path)
+        runtime["app"].update(identity)
+        if port != old_port:
             origins = runtime["platform"]["postMessageOriginAllowlist"]
             runtime["platform"]["postMessageOriginAllowlist"] = [
-                origin.replace(f":{old}", f":{port}") for origin in origins
+                origin.replace(f":{old_port}", f":{port}") for origin in origins
             ]
-            write_json(path, runtime)
-    write_json(api, schema)
+        write_json(path, runtime)
 
-    ports = {old: port, spec["original_port"]: backend_port}
-    for file in ("vite.config.ts", "docs/guide.md", "README.md", "tests/readme.test.mjs",
-                 "tests/tool-config.test.mjs", "start.sh", "windows/project.ps1"):
-        _ports(front / file, ports)
+    for test in ("app", "deployment-paths"):
+        spec_path = dest / f"tests/e2e/{test}.spec.ts"
+        if spec_path.is_file():
+            _edit(spec_path, {"'React Frontend Template'": json.dumps(identity["name"], ensure_ascii=False)})
+
+    port_map = {}
+    if port != old_port:
+        port_map[old_port] = port
+    if has_backend and backend_port != 15011:
+        port_map[15011] = backend_port
+    if port_map:
+        for file in ("vite.config.ts", "docs/guide.md", "README.md", "tests/readme.test.mjs",
+                     "tests/tool-config.test.mjs", "scripts/windows/project.ps1", "Dockerfile", "compose.yaml"):
+            _ports(dest / file, port_map)
+
     base = project["public_path"]
     if base != "/":
-        _edit(front / "docs/guide.md", {f":{port}/app": f":{port}{base}app"})
-        _edit(front / "tests/readme.test.mjs", {
+        _edit(dest / "docs/guide.md", {f":{port}/app": f":{port}{base}app"})
+        _edit(dest / "tests/readme.test.mjs", {
             rf":{port}\/app": f":{port}" + base.replace("/", r"\/") + "app",
         })
+
     for env in ENVIRONMENTS:
-        path = front / f".env.{env}"
-        _ports(path, ports)
-        set_env(path, {
-            "FRONTEND_PORT": port,
-            "PUBLIC_PATH": project["public_path"],
-            "API_PROXY_TARGET": f"http://127.0.0.1:{backend_port}",
-        })
+        path = dest / f".env.{env}"
+        if port_map:
+            _ports(path, port_map)
+        values = {"FRONTEND_PORT": port, "PUBLIC_PATH": base}
+        if has_backend:
+            values["API_PROXY_TARGET"] = f"http://127.0.0.1:{backend_port}"
+        set_env(path, values)
+
+    frontend_docs(root, dest, package_name, identity["name"])
+    _write_app_identity(dest, package_name, identity["version"], component["dir"], component.get("source_commit"))
 
 
-def _java_web(dest: Path, name: str, version: str) -> None:
-    # Keep the inherited platform version (and Maven -pl directory) intact.
-    parent = {"<artifactId>platform-parent</artifactId>": f"<artifactId>{name}-parent</artifactId>"}
+def _export_java_backend(root: Path, dest: Path, spec: dict, manifest: dict) -> None:
+    project = manifest["project"]
+    component = manifest["components"]["backend"]
+    name = f"{project['id']}-backend"
+    version = project["version"]
+    port = component["ports"]["http"]
+    old_port = spec["original_port"]
+
+    parent = {"<artifactId>app-parent</artifactId>": f"<artifactId>{name}-parent</artifactId>"}
     _edit(dest / "pom.xml", {
         **parent,
-        "<name>java-react-template-backend</name>": f"<name>{name}</name>",
-        "<description>Java React Template backend</description>": f"<description>{name}</description>",
+        "<name>java-backend-template</name>": f"<name>{name}</name>",
     })
-    for module in dest.glob("platform-*/pom.xml"):
+    _sub(dest / "pom.xml", r"<description>[^<]*</description>", f"<description>{name}</description>")
+    for module in dest.glob("app-*/pom.xml"):
         _edit(module, parent)
-    _edit(dest / "platform-server/pom.xml", {
-        "<artifactId>platform-server</artifactId>": f"<artifactId>{name}</artifactId>\n    <name>{name}</name>",
-        "<warName>java-react-template-backend</warName>": f"<warName>{name}</warName>",
-        "<finalName>java-react-template-backend</finalName>": f"<finalName>{name}</finalName>",
+    _edit(dest / "app-server/pom.xml", {
+        "<artifactId>app-server</artifactId>": f"<artifactId>{name}</artifactId>\n    <name>{name}</name>",
+        "<warName>java-backend-template</warName>": f"<warName>{name}</warName>",
+        "<finalName>java-backend-template</finalName>": f"<finalName>{name}</finalName>",
     })
-    _edit(dest / "platform-server/src/main/resources/application.yml", {
-        "name: Java React Template": f"name: {name}",
-        "version: 0.1.0": f"version: {version}",
-        "name: java-react-template-backend": f"name: {name}",
-        "REDIS_KEY_PREFIX:app-service-platform-java:": f"REDIS_KEY_PREFIX:{name}:",
+    app_yml = dest / "app-server/src/main/resources/application.yml"
+    _edit(app_yml, {
+        "name: Java Backend Template": f"name: {name}",
+        "name: java-backend-template": f"name: {name}",
+        "REDIS_KEY_PREFIX:java-backend-template:": f"REDIS_KEY_PREFIX:{name}:",
     })
-    for script in ("build.sh", "windows/project.ps1"):
-        _edit(dest / script, {"platform-server/target/java-react-template-backend.jar":
-                              f"platform-server/target/{name}.jar"})
+    _sub(app_yml, r"(?m)^  version: [^\r\n]+", f"  version: {version}")
+    for script in ("Dockerfile", "scripts/linux/project.sh", "scripts/windows/project.ps1"):
+        if (dest / script).is_file():
+            _edit(dest / script, {"app-server/target/java-backend-template.jar": f"app-server/target/{name}.jar"})
+
+    port_map = {old_port: port} if port != old_port else {}
+    if port_map:
+        for file in ("app-server/src/main/resources/application.yml", "Dockerfile", "compose.yaml",
+                     "README.md", "AGENTS.md"):
+            _ports(dest / file, port_map)
+
+    for env in ENVIRONMENTS:
+        path = dest / f".env.{env}"
+        if port_map:
+            _ports(path, port_map)
+        set_env(path, {
+            "SERVER_PORT": port,
+            "PYTHON_SERVICE_ENABLED": "false",
+            "REDIS_KEY_PREFIX": f"{name}:{env}:",
+        })
+
+    java_backend_docs(root, dest, name)
+    _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
 
 
-def _java_service(dest: Path, name: str, version: str) -> None:
+def _export_python_backend(root: Path, dest: Path, spec: dict, manifest: dict) -> None:
+    project = manifest["project"]
+    component = manifest["components"]["backend"]
+    name = f"{project['id']}-backend"
+    version = project["version"]
+    port = component["ports"]["http"]
+    old_port = spec["original_port"]
+    namespace = project["id"].replace("-", "_")
+    if namespace[0].isdigit():
+        namespace = "app_" + namespace
+
+    _python_package(dest, "python-backend-template", name, version)
+    for folder in ("core", "observability"):
+        cfg = dest / f"src/app/{folder}/config.py"
+        _edit(cfg, {'service_name: str = Field(default="python-backend-template"': f'service_name: str = Field(default="{name}"'})
+        _sub(cfg, r'service_version: str = Field\(default="[^"]+"', f'service_version: str = Field(default="{version}"')
+        if folder == "observability":
+            _edit(cfg, {'default="python_react_template"': f'default="{namespace}"'})
+
+    for file in ("scripts/export_openapi.py", "tests/conftest.py"):
+        path = dest / file
+        _edit(path, {
+            '"service_name": "python-backend-template"': f'"service_name": "{name}"',
+            '"metrics_namespace": "python_react_template"': f'"metrics_namespace": "{namespace}"',
+        })
+        _sub(path, r'"service_version": "[^"]+"', f'"service_version": "{version}"', count=0)
+
+    for test in ("smoke/test_app_bootstrap.py", "unit/test_observability_config.py", "unit/test_config.py"):
+        _edit(dest / "tests" / test, {'"python-backend-template"': f'"{name}"'})
+    _edit(dest / "tests/unit/test_config.py", {'"python_react_template"': f'"{namespace}"'})
+    _sub(dest / "tests/unit/test_config.py", r'"APP__SERVICE_VERSION", "[^"]+"', f'"APP__SERVICE_VERSION", "{version}"')
+    for test in ("integration/test_readiness.py", "unit/test_http_metrics.py"):
+        _edit(dest / "tests" / test, {'"python_react_template_': f'"{namespace}_'})
+
+    port_map = {old_port: port} if port != old_port else {}
+    if port_map:
+        for file in ("src/app/core/config.py", "tests/unit/test_config.py", "Dockerfile",
+                     "compose.yaml", "README.md", "AGENTS.md"):
+            _ports(dest / file, port_map)
+
+    for env in ENVIRONMENTS:
+        path = dest / f".env.{env}"
+        if port_map:
+            _ports(path, port_map)
+        set_env(path, {
+            "SERVER__PORT": port,
+            "APP__SERVICE_NAME": name,
+            "APP__SERVICE_VERSION": version,
+            "OBSERVABILITY__SERVICE_NAME": name,
+            "OBSERVABILITY__SERVICE_VERSION": version,
+            "OBSERVABILITY__METRICS_NAMESPACE": namespace,
+        })
+
+    python_backend_docs(root, dest, name)
+    _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
+
+
+def _export_java_service(root: Path, dest: Path, spec: dict, manifest: dict, role: str) -> None:
+    project = manifest["project"]
+    component = manifest["components"][role]
+    name = f"{project['id']}-{role}"
+    version = project["version"]
+    port = component["ports"]["http"]
+    old_port = spec["original_port"]
+
+    _sub(
+        dest / "pom.xml",
+        r"<artifactId>java-service-template</artifactId>\r?\n  <version>[^<]+</version>",
+        f"<artifactId>{name}</artifactId>\n  <version>{version}</version>",
+    )
     _edit(dest / "pom.xml", {
-        "<artifactId>java-service-template</artifactId>\n  <version>0.1.0</version>":
-            f"<artifactId>{name}</artifactId>\n  <version>{version}</version>",
         "<name>java-service-template</name>": f"<name>{name}</name>",
         "<finalName>java-service-template</finalName>": f"<finalName>{name}</finalName>",
     })
     _edit(dest / "src/main/resources/application.yml", {"name: java-service-template": f"name: {name}"})
-    for script in ("build.sh", "start.sh", "restart.sh", "windows/project.ps1",
-                   "scripts/linux/project.sh", "scripts/windows/project.ps1"):
+    for script in ("Dockerfile", "scripts/linux/project.sh", "scripts/windows/project.ps1",
+                   "build.sh", "start.sh", "restart.sh", "windows/project.ps1"):
         if (dest / script).is_file():
             _edit(dest / script, {"target/java-service-template.jar": f"target/{name}.jar"})
 
+    port_map = {old_port: port} if port != old_port else {}
+    if port_map:
+        for file in ("src/main/resources/application.yml", "Dockerfile", "compose.yaml",
+                     "README.md", "docs/operations.md", "tests/runtime-contract.sh"):
+            _ports(dest / file, port_map)
 
-def _python_package(dest: Path, old: str, name: str, version: str) -> None:
-    # Match only the local project, never a dependency with the same version.
-    before = f'name = "{old}"\nversion = "0.1.0"'
-    after = f'name = "{name}"\nversion = "{version}"'
-    _edit(dest / "pyproject.toml", {"[project]\n" + before: "[project]\n" + after})
-    source = '\nsource = { virtual = "." }'
-    _edit(dest / "uv.lock", {before + source: after + source})
+    for env in ENVIRONMENTS:
+        path = dest / f".env.{env}"
+        if port_map:
+            _ports(path, port_map)
+        set_env(path, {"SERVICE_PORT": port})
 
-
-def _python_web(dest: Path, name: str, version: str, namespace: str) -> None:
-    _python_package(dest, "python-react-template-backend", name, version)
-    for folder in ("core", "observability"):
-        changes = {
-            'service_name: str = Field(default="python-react-template-backend"':
-                f'service_name: str = Field(default="{name}"',
-            'service_version: str = Field(default="0.1.0"':
-                f'service_version: str = Field(default="{version}"',
-        }
-        if folder == "observability":
-            changes['default="python_react_template"'] = f'default="{namespace}"'
-        _edit(dest / f"src/app/{folder}/config.py", changes)
-    for file in ("scripts/export_openapi.py", "tests/conftest.py"):
-        _edit(dest / file, {
-            '"service_name": "python-react-template-backend"': f'"service_name": "{name}"',
-            '"service_version": "0.1.0"': f'"service_version": "{version}"',
-            '"metrics_namespace": "python_react_template"': f'"metrics_namespace": "{namespace}"',
-        })
-    for test in ("smoke/test_app_bootstrap.py", "unit/test_observability_config.py", "unit/test_config.py"):
-        _edit(dest / "tests" / test, {'"python-react-template-backend"': f'"{name}"'})
-    _edit(dest / "tests/unit/test_config.py", {
-        '"python_react_template"': f'"{namespace}"',
-        '"APP__SERVICE_VERSION", "0.1.0"': f'"APP__SERVICE_VERSION", "{version}"',
-    })
-    for test in ("integration/test_readiness.py", "unit/test_http_metrics.py"):
-        _edit(dest / "tests" / test, {'"python_react_template_': f'"{namespace}_'})
+    service_docs(root, dest, spec, name)
+    _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
 
 
-def _python_service(dest: Path, name: str, version: str) -> None:
+def _export_python_service(root: Path, dest: Path, spec: dict, manifest: dict, role: str) -> None:
+    project = manifest["project"]
+    component = manifest["components"][role]
+    name = f"{project['id']}-{role}"
+    version = project["version"]
+    port = component["ports"]["http"]
+    old_port = spec["original_port"]
+
     _python_package(dest, "python-service-template", name, version)
-    _edit(dest / "src/service_app/application.py", {
-        'title="python-service-template"': f'title="{name}"',
-        'version="0.1.0"': f'version="{version}"',
-    })
+    app_py = dest / "src/service_app/application.py"
+    _edit(app_py, {'title="python-service-template"': f'title="{name}"'})
+    _sub(app_py, r'version="[^"]+"', f'version="{version}"')
     _edit(dest / "scripts/package.py", {'"python-service-template.tar.gz"': f'"{name}.tar.gz"'})
 
+    port_map = {old_port: port} if port != old_port else {}
+    if port_map:
+        for file in ("src/service_app/config.py", "Dockerfile", "compose.yaml",
+                     "README.md", "docs/operations.md"):
+            _ports(dest / file, port_map)
 
-def export_base(root: Path, source: Path, manifest: dict, role: str) -> None:
-    project = manifest["project"]
+    for env in ENVIRONMENTS:
+        path = dest / f".env.{env}"
+        if port_map:
+            _ports(path, port_map)
+        set_env(path, {"SERVICE_PORT": port})
+
+    service_docs(root, dest, spec, name)
+    _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
+
+
+def export_component(root: Path, source: Path, manifest: dict, role: str) -> None:
     component = manifest["components"][role]
     spec = contract(component["template"])
     template = spec["id"]
-    web = template.endswith("-react")
     dest = root / component["dir"]
     src_root = source / spec["source_subdir"]
     exclude = tuple(spec.get("exclude", ()))
-    if web:
-        frontend = manifest["components"]["frontend"]
-        copy_tree(src_root / "backend", dest, exclude=exclude)
-        copy_tree(src_root / "frontend", root / frontend["dir"], exclude=exclude)
-        extra_docs = [item for item in spec.get("include", ()) if item not in ("backend", "frontend")]
-        if extra_docs:
-            copy_tree(src_root, root, extra_docs, exclude=exclude)
-    else:
-        copy_tree(src_root, dest, spec.get("include"), exclude=exclude)
+    copy_tree(src_root, dest, spec.get("include"), exclude=exclude)
 
-    port = component["ports"]["http"]
-    env = {spec["port_key"]: port}
-    name = f"{project['id']}-{role}"
-    version = project["version"]
-    files = ["windows/project.ps1", "start.sh", "scripts/linux/project.sh", "scripts/windows/project.ps1"]
-    if web:
-        frontend = manifest["components"]["frontend"]
-        web_docs(root, template, project["id"], component["dir"], frontend["dir"])
-        _ports(root / "docs/development.md", {spec["original_port"]: port})
-        _frontend(root / frontend["dir"], spec, project, frontend["ports"]["http"], port)
-    else:
-        service_docs(root, dest, spec, name)
-        files.extend(["restart.sh", "README.md", "docs/operations.md"])
-    files.append({
-        "java-react": "platform-server/src/main/resources/application.yml",
-        "java-service": "src/main/resources/application.yml",
-        "python-react": "src/app/core/config.py",
-        "python-service": "src/service_app/config.py",
-    }[template])
-    for file in files:
-        if (dest / file).is_file():
-            _ports(dest / file, {spec["original_port"]: port})
-
-    if template == "java-react":
-        _java_web(dest, name, version)
-        env["PYTHON_SERVICE_ENABLED"] = "false"
+    if template == "react-frontend":
+        _export_react_frontend(root, dest, spec, manifest)
+    elif template == "java-backend":
+        _export_java_backend(root, dest, spec, manifest)
+    elif template == "python-backend":
+        _export_python_backend(root, dest, spec, manifest)
     elif template == "java-service":
-        _java_service(dest, name, version)
-    elif template == "python-react":
-        namespace = project["id"].replace("-", "_")
-        if namespace[0].isdigit():
-            namespace = "app_" + namespace
-        _python_web(dest, name, version, namespace)
-        env.update(APP__SERVICE_NAME=name, APP__SERVICE_VERSION=version,
-                   OBSERVABILITY__SERVICE_NAME=name, OBSERVABILITY__SERVICE_VERSION=version,
-                   OBSERVABILITY__METRICS_NAMESPACE=namespace)
+        _export_java_service(root, dest, spec, manifest, role)
+    elif template == "python-service":
+        _export_python_service(root, dest, spec, manifest, role)
     else:
-        _python_service(dest, name, version)
+        raise ValueError(f"不支持通过 manifest_exporter 导出模板 {template}")
 
-    for environment in ENVIRONMENTS:
-        path = dest / f".env.{environment}"
-        _ports(path, {spec["original_port"]: port})
-        if template == "java-react":
-            env["REDIS_KEY_PREFIX"] = f"{name}:{environment}:"
-            write_text(path, read_text(path).replace("local 默认 true，未调用 Python 接口时不会主动连接", "默认关闭，联调前确认调用契约"))
-        set_env(path, env)
+
+# Backwards-compatible alias
+export_base = export_component

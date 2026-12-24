@@ -10,6 +10,7 @@ PURPOSES = {
     "java": "Java 编码和 Spring Boot 开发，模块划分与权限规则见后端文档。",
     "python": "Python 编码、依赖、异步与测试，各服务独立维护运行环境。",
     "database": "数据库设计与 SQL 参考，按项目选用的数据库和交付方式执行。",
+    "auth-contract.md": "前后端统一认证接口契约（/api/auth/* 五端点与错误形态）。",
     "frontend": "前端技术选型、交互与 AI 功能开发，路由和认证遵循宿主约定。",
     "ui": "视觉与样式参考，按项目约定选择适用版本。",
     "templates/frontend": "设计页面时使用的 UI 简报模板。",
@@ -60,7 +61,8 @@ def relocate(root, dirs):
 
             def replace(m):
                 url = m["url"]
-                if (doc.parent / url).resolve().is_relative_to(root) and (doc.parent / url).exists():
+                resolved = (doc.parent / url).resolve()
+                if resolved.is_relative_to(root) and resolved.exists():
                     return m[0]
                 shared = root / url[url.index("standards/"):]
                 return "](" + relative(shared, doc) + (m["anchor"] or "") + ")"

@@ -1,0 +1,52 @@
+{
+  "id": "java-backend",
+  "runtime": {"health_path": "/api/actuator/health/readiness"},
+  "docker": {"dockerfile": "Dockerfile", "container_port": 15011},
+  "source_repo": "app",
+  "source_subdir": "java-backend-template",
+  "exclude": ["docs/project-guide.md"],
+  "standards": ["java", "database", "auth-contract.md"],
+  "port_key": "SERVER_PORT",
+  "original_port": 15011,
+  "upgrade": {
+    "protected": [
+      "app-business/**",
+      "docs/designs/**",
+      "docs/database/**",
+      "application.json",
+      "docs/STATUS.md",
+      "docs/feature-selection.md"
+    ],
+    "merge": [
+      "template.json",
+      "pom.xml",
+      "app-*/pom.xml",
+      ".mvn/maven-settings.xml",
+      "app-server/src/main/resources/application*.yml",
+      ".env.local",
+      ".env.test",
+      ".env.production",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml",
+      ".gitignore",
+      "scripts/linux/project.sh",
+      "scripts/windows/project.ps1",
+      "AGENTS.md",
+      "README.md",
+      "docs/README.md",
+      "docs/api.md",
+      "docs/development.md",
+      "docs/operations/cache.md"
+    ],
+    "entry_globs": [
+      "service.sh",
+      "service.ps1",
+      "scripts/**",
+      "deploy/**",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml"
+    ]
+  }
+}

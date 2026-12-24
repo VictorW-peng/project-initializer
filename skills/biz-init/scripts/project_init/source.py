@@ -276,9 +276,10 @@ def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan
                     raise ValueError(f"缺少 {key} 模板目录 {subdir}")
             results[key] = repo
         record = {"mode": mode, "ref": ref, "url": shared, "commit": revision}
-        if key in component_keys and key in repos and repos[key]["commit"] != revision and (work or mode == "local"):
-            raise ValueError(f"已有 {key} 来源与当前提交不同，请提供原版本目录或 ref")
-        repos.setdefault(key, record)
+        if key not in repos:
+            repos[key] = record
+        elif repos[key].get("commit") is None and revision is not None:
+            repos[key]["commit"] = revision
         for role in roles:
             part = manifest["components"][role]
             if contract(part["template"])["source_repo"] == key:

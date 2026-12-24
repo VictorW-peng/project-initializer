@@ -106,7 +106,8 @@ function sync() {
     }
     check(pkgBytes.equals(read('package.json')) && lockBytes.equals(read(lockFile)), '同步期间前端依赖文件已被修改。');
     fs.renameSync(candidate, lockFile);
-    console.log('已同步 react-markdown，请审阅并提交 frontend/package-lock.json。');
+    const relLock = path.relative(path.dirname(manifest), path.resolve(lockFile)).replaceAll('\\', '/');
+    console.log(`已同步 react-markdown，请审阅并提交 ${relLock}。`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

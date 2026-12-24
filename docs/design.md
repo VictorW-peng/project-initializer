@@ -1,7 +1,7 @@
 # `project-initializer` 设计与版本规划
 
 > [!NOTE]
-> **架构演进说明**：自重构为纯 Agent Skills 套件后，本仓已取消 Windows 双击向导（`start.bat`、`wizard.py`）和 `pip install` 包装（`pyproject.toml`），在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本）。新建 `monorepo` 组件统一置于 `services/` 目录（继续兼容存量顶层目录项目）；导出全面采用黑名单排除并自动兼容统一脚本（`service.sh`/`service.ps1`）与传统脚本。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的核心设计与历史背景。
+> **架构演进说明**：自重构为纯 Agent Skills 套件并迁移至新仓库 `app-project-templates` 后，本仓在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本），面向 7 套完全独立且自带 `Dockerfile` / `service.{sh,ps1}` / `template.json` / `application.json` 的现代模板（`react-frontend`、`java-backend`、`python-backend`、`java-service`、`python-service`、`agent`、`mcp`，默认顺延端口 `15010–15017`，保留对存量旧全栈清单与顶层目录项目的兼容）。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的历史背景，第 13 节记录当前纯 Skill 与通用升级引擎架构。
 
 初始化器从本地目录或 Git 分支装配项目，保持上游仓库不变。业务仓交付后应能独立开发、构建和部署，无需保留初始化工具或上游检出目录。
 

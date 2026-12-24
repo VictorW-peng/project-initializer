@@ -9,7 +9,7 @@ import unittest
 
 
 HELPER = Path(__file__).resolve().parents[1] / "skills/biz-init/assets/templates/scripts/sync-agent-lock.cjs"
-APP = Path(__file__).resolve().parents[2] / "app-service-platform"
+APP = Path(__file__).resolve().parents[2] / "app-project-templates"
 MOCK_NPM = r"""
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -91,19 +91,17 @@ class LockSyncTests(unittest.TestCase):
         self.assertIn("首次提交", self.sync().stderr)
         self.assertEqual(self.calls.read_text(), "x")
 
-    @unittest.skipUnless((APP / ".git").exists(), "需要同级 app-service-platform 仓库")
+    @unittest.skipUnless((APP / ".git").exists(), "需要同级 app-project-templates 仓库")
     def test_real_web_locks_allow_reordering_but_keep_package_sources(self):
-        for template in ("java-react-template", "python-react-template"):
-            with self.subTest(template=template):
-                for file in (self.package, self.lock):
-                    file.write_bytes(subprocess.check_output(
-                        ["git", "show", f"HEAD:{template}/frontend/{file.name}"], cwd=APP, env=dict(os.environ)))
-                package = json.loads(self.package.read_bytes())
-                package["dependencies"]["react-markdown"] = "10.1.0"
-                self.package.write_text(json.dumps(package))
-                self.sync("redirect", ok=False)
-                self.sync("reorder")
-                self.assertIn("node_modules/react-markdown", json.loads(self.lock.read_bytes())["packages"])
+        for file in (self.package, self.lock):
+            file.write_bytes(subprocess.check_output(
+                ["git", "show", f"HEAD:react-frontend-template/{file.name}"], cwd=APP, env=dict(os.environ)))
+        package = json.loads(self.package.read_bytes())
+        package["dependencies"]["react-markdown"] = "10.1.0"
+        self.package.write_text(json.dumps(package))
+        self.sync("redirect", ok=False)
+        self.sync("reorder")
+        self.assertIn("node_modules/react-markdown", json.loads(self.lock.read_bytes())["packages"])
 
     def test_reject_unconfirmed_changes_before_npm(self):
         self.commit_lock()

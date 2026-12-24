@@ -68,9 +68,11 @@ check_service() {
     elif [[ $kind == java-* ]]; then
         files+=(pom.xml)
         tools+=(java javac mvn)
-        if [[ $kind == java-react ]]; then
-            files+=(check-toolchain.sh)
-            receipt=.runtime/pom.sha256
+        if [[ $kind == java-backend || $kind == java-react ]]; then
+            if [[ -z $entry ]]; then files+=(check-toolchain.sh); fi
+            receipt=.runtime/maven-inputs
+            if [[ ! -e $receipt && -e .runtime/pom.sha256 ]]; then receipt=.runtime/pom.sha256; fi
+            if [[ ! -e $receipt && -d app-server/target ]]; then receipt=app-server/target; fi
             for key in DATABASE_URL DATABASE_USERNAME DATABASE_PASSWORD TOKEN_SECRET; do
                 configured "$key" .env.local.local .env.local || echo "[WARN] $role configure $key for local"
             done
@@ -79,7 +81,7 @@ check_service() {
         fi
     else
         files+=(pyproject.toml uv.lock)
-        if [[ $kind == python-react && -n ${UV_BIN-} ]]; then
+        if [[ ($kind == python-backend || $kind == python-react) && -n ${UV_BIN-} ]]; then
             command -v "$UV_BIN" >/dev/null || { echo "[FAIL] $role check UV_BIN"; rc=1; }
         else
             tools+=(uv)
@@ -91,12 +93,12 @@ check_service() {
                 for key in OPENAI_BASE_URL OPENAI_MODEL OPENAI_API_KEY; do
                     configured "$key" .env.local || echo "[WARN] $role configure $key in private .env.local or process environment"
                 done ;;
-            python-react)
+            python-backend|python-react)
                 configured DATABASE__URL .env.local || echo "[WARN] $role configure DATABASE__URL for local" ;;
             python-service) receipt=${SERVICE_VENV:-.venv}/.service-mode ;;
         esac
     fi
-    case "$kind" in agent|mcp|*-service) tools+=(flock curl) ;; esac
+    case "$kind" in agent|mcp|*-service|*-backend) tools+=(flock curl) ;; esac
     for file in "${files[@]}"; do
         if [[ ! -f $file ]]; then echo "[FAIL] $role restore $file"; rc=1; fi
     done
@@ -116,7 +118,7 @@ check_service() {
     else
         echo "[OK] $role dependency files present; native scripts verify consistency"
     fi
-    if [[ $role == backend && $kind == *-react ]]; then echo "[NOT CHECKED] $role database and external connectivity"; fi
+    if [[ $role == backend && ($kind == *-backend || $kind == *-react) ]]; then echo "[NOT CHECKED] $role database and external connectivity"; fi
     if (( rc == 0 )); then echo "[OK] $role required files and commands found"; fi
     return "$rc"
 }
@@ -158,7 +160,9 @@ run_service() (
             if [[ $role == frontend && -n ${dirs[agent]-} ]]; then
                 node "$root/scripts/sync-agent-lock.cjs" || return 1
             fi
-            if [[ -n $entry ]]; then bash "./$entry" install
+            if [[ -n $entry ]]; then
+                if [[ ${templates[$role]} == python-service ]]; then bash "./$entry" install http
+                else bash "./$entry" install; fi
             elif [[ ${templates[$role]} == python-service ]]; then bash ./install.sh http
             else bash ./install.sh; fi ;;
     esac

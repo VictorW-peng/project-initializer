@@ -3,17 +3,34 @@ from pathlib import Path
 import re
 
 from . import __version__
-from .common import contract
+from .common import LEGACY_TEMPLATES, contract
 from .source import public_url, required
 
-BASES = ("java-react", "python-react", "java-service", "python-service", "none")
+FRONTENDS = ("react-frontend", "none")
+BACKENDS = ("java-backend", "python-backend", "java-service", "python-service", "none")
+BASES = (
+    "java-react", "python-react",
+    "java-backend", "python-backend", "react-frontend",
+    "java-service", "python-service", "none",
+)
 CAPABILITIES = ("agent", "algorithm", "mcp")
 SERVICES_DIR = "services"
-DEFAULT_PORTS = {"frontend": 8001, "agent": 15002, "algorithm": 18080, "mcp": 18082}
+DEFAULT_PORTS = {
+    "frontend": 15010,
+    "java-backend": 15011,
+    "python-backend": 15012,
+    "java-service": 15013,
+    "python-service": 15014,
+    "algorithm": 15015,
+    "agent": 15016,
+    "mcp": 15017,
+}
 START_ORDER = ("mcp", "algorithm", "backend", "agent", "frontend")
 MANIFEST = "project-manifest.json"
 AGENT_LOCK = {"dependency": "react-markdown", "version": "10.1.0"}
-ID = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+ID = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+LEGACY_ID = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+COMMIT_SHA = r"[0-9a-f]{40}|[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 
 
@@ -21,53 +38,97 @@ def derive_id(name: str, target: Path) -> str | None:
     for value in (name, target.name):
         if value.isascii():
             slug = re.sub("[^a-z0-9]+", "-", value.lower()).strip("-")
-            if slug:
+            if slug and re.fullmatch(ID, slug):
                 return slug
     return None
 
 
-def project_plan(target: Path, name: str, base: str, capabilities=(), project_id=None,
+def _resolve_roles(base, frontend, backend, capabilities, legacy_base):
+    if legacy_base is not None:
+        if legacy_base not in LEGACY_TEMPLATES:
+            raise ValueError(f"不支持的历史底座 {legacy_base}")
+        roles = {"frontend": legacy_base, "backend": legacy_base}
+    else:
+        if base is not None and (frontend is not None or backend is not None):
+            raise ValueError("不能同时指定 --base 与 --frontend/--backend")
+        if base is not None:
+            if base not in BASES:
+                raise ValueError("底座、布局或模板源模式无效")
+            if base == "java-react":
+                frontend, backend = "react-frontend", "java-backend"
+            elif base == "python-react":
+                frontend, backend = "react-frontend", "python-backend"
+            elif base == "react-frontend":
+                frontend, backend = "react-frontend", "none"
+            elif base == "none":
+                frontend, backend = "none", "none"
+            else:
+                frontend, backend = "none", base
+        else:
+            frontend = "none" if frontend is None else frontend
+            backend = "none" if backend is None else backend
+        if frontend not in FRONTENDS or backend not in BACKENDS:
+            raise ValueError("前端基座或业务后端选项无效")
+        roles = {}
+        if frontend != "none":
+            roles["frontend"] = frontend
+        if backend != "none":
+            roles["backend"] = backend
+    for cap in CAPABILITIES:
+        if cap in capabilities:
+            roles[cap] = "python-service" if cap == "algorithm" else cap
+    if not roles:
+        raise ValueError("至少需要选择一个组件（前端基座、业务后端或扩展能力）")
+    return roles
+
+
+def _default_port(role: str, template: str) -> int:
+    if role == "backend":
+        if template in DEFAULT_PORTS:
+            return DEFAULT_PORTS[template]
+        return 8080 if template.startswith("java") else 8000
+    if role == "frontend":
+        return 8001 if template in LEGACY_TEMPLATES else DEFAULT_PORTS["frontend"]
+    return DEFAULT_PORTS[role]
+
+
+def project_plan(target: Path, name: str, base: str | None = None, capabilities=(), project_id=None,
                  version="0.1.0", layout="monorepo", public_path=None, ports=None,
-                 source_mode="local", *, services_dir: str = SERVICES_DIR) -> dict:
+                 source_mode="local", *, frontend: str | None = None, backend: str | None = None,
+                 services_dir: str = SERVICES_DIR, legacy_base: str | None = None,
+                 legacy_id: bool = False) -> dict:
     if not isinstance(name, str) or not name.strip() or not name.isprintable():
         raise ValueError("请提供有效的 --name")
     if project_id is None:
         project_id = derive_id(name, target)
-    if not isinstance(project_id, str) or not re.fullmatch(ID, project_id):
-        raise ValueError("请用 --project-id 指定小写 ASCII kebab-case 项目标识")
+    id_pattern = LEGACY_ID if legacy_id else ID
+    if not isinstance(project_id, str) or not re.fullmatch(id_pattern, project_id):
+        raise ValueError("请用 --project-id 指定小写字母开头的 ASCII kebab-case 项目标识")
     if not isinstance(version, str) or not re.fullmatch(VERSION, version):
         raise ValueError("--version 应为 X.Y.Z")
-    if base not in BASES or layout not in ("flat", "monorepo") or source_mode not in ("local", "git"):
+    if layout not in ("flat", "monorepo") or source_mode not in ("local", "git"):
         raise ValueError("底座、布局或模板源模式无效")
     if not isinstance(capabilities, (tuple, list)) or any(c not in CAPABILITIES for c in capabilities):
         raise ValueError("能力必须为 agent、algorithm、mcp 的列表")
     if len(set(capabilities)) != len(capabilities):
         raise ValueError("不能重复选择同一能力")
-    web = base.endswith("-react")
+    roles = _resolve_roles(base, frontend, backend, capabilities, legacy_base)
+    web = "frontend" in roles
     if not web and public_path is not None:
         raise ValueError("无前端不能传入 --public-path")
     path = "/" if public_path is None else public_path
     if not isinstance(path, str) or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", path):
         raise ValueError("--public-path 应为 / 或 /tools/ 等合法绝对路径")
     path = path.rstrip("/") + "/"
-    roles = {"frontend": base} if web else {}
-    if base != "none":
-        roles["backend"] = base
-    for cap in CAPABILITIES:
-        if cap in capabilities:
-            roles[cap] = "python-service" if cap == "algorithm" else cap
-    if not roles:
-        raise ValueError("--base none 至少需要一项能力")
-    if layout == "flat" and (len(roles) != 1 or "algorithm" in roles):
-        raise ValueError("flat 仅允许单一 java-service、python-service、agent 或 mcp")
+    if layout == "flat" and (len(roles) != 1 or "frontend" in roles or "algorithm" in roles):
+        raise ValueError("flat 仅允许单一无前端服务（java-backend、python-backend、java-service、python-service、agent 或 mcp）")
     if ports is None:
         ports = {}
     if not isinstance(ports, dict) or ports.keys() - roles.keys():
         raise ValueError("端口必须对应已选择的组件")
-    defaults = dict(DEFAULT_PORTS, backend=8080 if base.startswith("java") else 8000)
     components, used, standards = {}, {}, set()
     for role, template in roles.items():
-        port = ports.get(role, defaults[role])
+        port = ports.get(role, _default_port(role, template))
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError(f"{role} 端口超出整数范围 1–65535")
         if port in used:
@@ -98,19 +159,21 @@ def runtime_records(manifest: dict):
         part = manifest["components"][role]
         template = part["template"]
         runtime = contract(template)["runtime"]
-        if template.endswith("-react"):
+        if template in LEGACY_TEMPLATES:
             runtime = runtime[role]
         health = runtime["health_path"]
         if role == "frontend":
             health = manifest["project"]["public_path"].rstrip("/") + health
-        if not re.fullmatch(r"/[A-Za-z0-9_/-]*", health):
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]*", health):
             raise ValueError(f"{role} 健康检查路径非法")
         yield role, part["dir"], template, part["ports"]["http"], health
 
 
 def replan(old: dict, extra=None, port=None) -> dict:
     p, parts = old["project"], old["components"]
-    base = parts["backend"]["template"] if "backend" in parts else "none"
+    backend_tpl = parts["backend"]["template"] if "backend" in parts else "none"
+    frontend_tpl = parts["frontend"]["template"] if "frontend" in parts else "none"
+    legacy_base = backend_tpl if backend_tpl in LEGACY_TEMPLATES else None
     caps = [k for k in CAPABILITIES if k in parts]
     ports = {k: comp["ports"]["http"] for k, comp in parts.items()}
     if extra:
@@ -126,9 +189,12 @@ def replan(old: dict, extra=None, port=None) -> dict:
         first_role, first_part = next(iter(parts.items()))
         if isinstance(first_part, dict) and first_part.get("dir") == first_role:
             services_dir = ""
-    plan = project_plan(Path("."), p["name"], base, caps, p["id"], p["version"], p["layout"],
-                        p["public_path"] if "frontend" in parts else None, ports,
-                        old["sources"]["mode"], services_dir=services_dir)
+    kwargs = {"legacy_base": legacy_base} if legacy_base else {"frontend": frontend_tpl, "backend": backend_tpl}
+    plan = project_plan(
+        Path("."), p["name"], None, caps, p["id"], p["version"], p["layout"],
+        p["public_path"] if "frontend" in parts else None, ports,
+        old["sources"]["mode"], services_dir=services_dir, legacy_id=True, **kwargs,
+    )
     # Replanning an existing project must never upgrade its generated assets.
     if "initializer" not in old:
         del plan["initializer"]
@@ -161,13 +227,16 @@ def validate_manifest(m: dict) -> None:
             raise ValueError("来源模式或 ref 无效")
         if repo["url"] != "" and not public_url(repo["url"]):
             raise ValueError("业务清单禁止包含本地源路径")
-        if repo["commit"] is not None and not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", repo["commit"]):
+        if repo["commit"] is not None and not re.fullmatch(COMMIT_SHA, repo["commit"]):
             raise ValueError("来源提交格式错误")
     for role, spec in expected["components"].items():
         actual = m["components"][role]
         for key in ("template", "dir", "ports", "frontend_dir"):
             if actual.get(key) != spec.get(key):
                 raise ValueError(f"组件 {role}.{key} 与布局不一致")
+        commit = actual["source_commit"]
+        if commit is not None and not re.fullmatch(COMMIT_SHA, commit):
+            raise ValueError(f"组件 {role} 来源提交格式错误")
         repo = repos[contract(spec["template"])["source_repo"]]
-        if actual["source_commit"] != repo["commit"]:
+        if repo["commit"] is None and commit is not None:
             raise ValueError(f"组件 {role} 来源不一致")

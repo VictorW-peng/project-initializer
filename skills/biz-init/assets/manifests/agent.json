@@ -1,20 +1,26 @@
 {
   "id": "agent",
   "runtime": {"health_path": "/api/health"},
+  "docker": {"dockerfile": "Dockerfile", "target": "backend", "container_port": 8000},
   "source_repo": "agent",
   "source_subdir": "backend",
   "exclude": [],
   "frontend": "frontend-module",
   "standards": [],
+  "port_key": "SERVER_PORT",
+  "original_port": 15002,
   "upgrade": {
     "protected": [
       "app/business/**",
       "tests/business/**",
       "frontend:renderers/**",
+      "frontend:manifest.ts",
+      "frontend:AgentRoute.tsx",
       "application.json",
       "docs/business-agent.md"
     ],
     "merge": [
+      "template.json",
       "pyproject.toml",
       "uv.lock",
       ".env.example",

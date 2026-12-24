@@ -98,6 +98,7 @@ class TemplateDiffTests(unittest.TestCase):
 
         self.sources_file = self.work / "sources.json"
         write_json(self.sources_file, {
+            "source_mode": "local",
             "agent": {
                 "url": "https://example.invalid/agent-service-template.git",
                 "ref": "main",
@@ -316,7 +317,7 @@ class TemplateDiffTests(unittest.TestCase):
         write_json(target / MANIFEST, plan)
 
         sources = self.work / "mcp-sources.json"
-        write_json(sources, {"mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": str(mcp_repo)}})
+        write_json(sources, {"source_mode": "local", "mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": str(mcp_repo)}})
         raw = self._cli("template-diff", "mcp", "--target", target, "--ref", "main", "--sources", sources)
         data = json.loads(raw)
         self.assertEqual(data["source"]["base_commit"], old_sha)
@@ -593,7 +594,7 @@ class TemplateDiffTests(unittest.TestCase):
         write_json(target / MANIFEST, plan)
 
         sources = self.work / "mcp-modern-sources.json"
-        write_json(sources, {"mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": str(mcp_repo)}})
+        write_json(sources, {"source_mode": "local", "mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": str(mcp_repo)}})
         diff_data = json.loads(self._cli("template-diff", "mcp", "--target", target, "--ref", "main", "--sources", sources))
         self.assertEqual(diff_data["framework_overrides"], [])
         merge_paths = {item["path"] for item in diff_data["merge_files"]}
@@ -658,7 +659,7 @@ class TemplateDiffTests(unittest.TestCase):
         write_json(target / MANIFEST, plan)
 
         sources = self.work / "flat-sources.json"
-        write_json(sources, {"agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": str(repo)}})
+        write_json(sources, {"source_mode": "local", "agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": str(repo)}})
         applied = json.loads(self._cli(
             "template-sync", "agent", "--target", target, "--to", new_sha,
             "--sources", sources, "--adopt-template",
@@ -673,31 +674,85 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertIn(".gitignore", merge_paths)
         self.assertIn("README.md", merge_paths)
 
-    def test_unadapted_app_templates_rejected_for_upgrade(self):
-        app_repo = self.work / "app-unadapted"
+    def test_legacy_coupled_templates_rejected_and_modern_app_templates_supported(self):
+        app_repo = self.work / "app-modern"
         app_repo.mkdir()
-        git(app_repo, "init", "-q", "-b", "main")
+        git(app_repo, "init", "-q", "-b", "master")
         _write_files(app_repo, {
-            "python-service-template/src/service_app/application.py": "v1\n",
-            "java-react-template/backend/pom.xml": "<project/>\n",
+            "react-frontend-template/src/base/auth/auth-api.ts": "export const v = 1;\n",
+            "react-frontend-template/src/modules/home/HomePage.tsx": "export const home = 1;\n",
+            "react-frontend-template/.env.local": "FRONTEND_PORT=15010\nPUBLIC_PATH=/\n",
+            "react-frontend-template/template.json": '{"repository":"app-project-templates","directory":"react-frontend-template","version":"0.1.0"}\n',
+            "java-backend-template/app-core/Core.java": "class Core { int v = 1; }\n",
+            "java-backend-template/app-business/Biz.java": "class Biz { int v = 1; }\n",
+            "java-backend-template/.env.local": "SERVER_PORT=15011\n",
+            "java-backend-template/template.json": '{"repository":"app-project-templates","directory":"java-backend-template","version":"0.1.0"}\n',
         })
-        sha = _commit(app_repo, "v1")
+        v1_sha = _commit(app_repo, "v1")
+        _write_files(app_repo, {
+            "react-frontend-template/src/base/auth/auth-api.ts": "export const v = 2;\n",
+            "react-frontend-template/src/modules/home/HomePage.tsx": "export const home = 2;\n",
+            "react-frontend-template/template.json": '{"repository":"app-project-templates","directory":"react-frontend-template","version":"0.2.0"}\n',
+            "java-backend-template/app-core/Core.java": "class Core { int v = 2; }\n",
+            "java-backend-template/app-business/Biz.java": "class Biz { int v = 2; }\n",
+        })
+        v2_sha = _commit(app_repo, "v2")
         sources = self.work / "app-sources.json"
-        write_json(sources, {"app": {"url": "https://example.invalid/app.git", "ref": "main", "local_path": str(app_repo)}})
+        write_json(sources, {"source_mode": "local", "app": {"url": "https://example.invalid/app.git", "ref": "master", "local_path": str(app_repo)}})
 
-        for base in ("java-react", "python-service"):
-            with self.subTest(base=base):
-                target = self.work / f"proj-{base}"
-                plan = project_plan(target, "App", base, project_id="demo", source_mode="local")
-                plan["sources"]["repos"] = {
-                    "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": sha},
-                }
-                for role in plan["components"]:
-                    plan["components"][role]["source_commit"] = sha
-                write_json(target / MANIFEST, plan)
-                out = self._cli("template-diff", "backend", "--target", target, "--ref", "main",
-                                "--sources", sources, ok=False)
-                self.assertIn("暂不支持", out)
+        # Legacy coupled java-react manifest is still rejected safely.
+        legacy_target = self.work / "proj-legacy-coupled"
+        legacy_plan = project_plan(legacy_target, "App", None, project_id="demo", legacy_base="java-react", source_mode="local")
+        legacy_plan["sources"]["repos"] = {
+            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": v1_sha},
+        }
+        for role in legacy_plan["components"]:
+            legacy_plan["components"][role]["source_commit"] = v1_sha
+        write_json(legacy_target / MANIFEST, legacy_plan)
+        out = self._cli("template-diff", "backend", "--target", legacy_target, "--ref", "master",
+                        "--sources", sources, ok=False)
+        self.assertIn("暂不支持", out)
+
+        # Modern react-frontend + java-backend can diff, sync, and independently finalize frontend.
+        target = self.work / "proj-modern-app"
+        plan = project_plan(
+            target, "Orders", frontend="react-frontend", backend="java-backend",
+            project_id="orders", ports={"frontend": 15210, "backend": 15211}, source_mode="local",
+        )
+        plan["sources"]["repos"] = {
+            "app": {"mode": "local", "ref": "master", "url": "https://example.invalid/app.git", "commit": v1_sha},
+        }
+        for role in ("frontend", "backend"):
+            plan["components"][role]["source_commit"] = v1_sha
+        fe_dir = target / "services/frontend"
+        be_dir = target / "services/backend"
+        write_text(fe_dir / "src/base/auth/auth-api.ts", "export const v = 1;\n")
+        write_text(fe_dir / "src/modules/home/HomePage.tsx", "export const home = 'custom';\n")
+        write_text(fe_dir / ".env.local", "FRONTEND_PORT=15210\nPUBLIC_PATH=/\n")
+        write_text(fe_dir / "template.json", '{"repository":"app-project-templates","directory":"react-frontend-template","version":"0.1.0"}\n')
+        write_text(be_dir / "app-core/Core.java", "class Core { int v = 1; }\n")
+        write_text(be_dir / "app-business/Biz.java", "class Biz { int v = 999; }\n")
+        write_text(be_dir / ".env.local", "SERVER_PORT=15211\n")
+        write_text(be_dir / "template.json", '{"repository":"app-project-templates","directory":"java-backend-template","version":"0.1.0"}\n')
+        write_json(target / MANIFEST, plan)
+
+        fe_diff = json.loads(self._cli("template-diff", "frontend", "--target", target, "--ref", "master", "--sources", sources))
+        self.assertIn("services/frontend/src/base/auth/auth-api.ts", fe_diff["safe_sync"]["replace"])
+        self.assertIn("services/frontend/src/modules/home/HomePage.tsx", [p["path"] for p in fe_diff["protected_business"]])
+        self.assertEqual(fe_diff["framework_overrides"], [])
+        fe_sync = json.loads(self._cli(
+            "template-sync", "frontend", "--target", target, "--to", v2_sha,
+            "--sources", sources, "--adopt-template",
+        ))
+        self.assertIn("services/frontend/src/base/auth/auth-api.ts", fe_sync["applied"]["replaced"])
+        self.assertEqual(read_text(fe_dir / "src/modules/home/HomePage.tsx"), "export const home = 'custom';\n")
+
+        be_sync = json.loads(self._cli(
+            "template-sync", "backend", "--target", target, "--to", v2_sha,
+            "--sources", sources, "--adopt-template",
+        ))
+        self.assertIn("services/backend/app-core/Core.java", be_sync["applied"]["replaced"])
+        self.assertEqual(read_text(be_dir / "app-business/Biz.java"), "class Biz { int v = 999; }\n")
 
     def test_template_finalize_mcp_and_rollback(self):
         from project_init import root_assets
@@ -730,9 +785,9 @@ class TemplateDiffTests(unittest.TestCase):
             "docs/README.md": "# MCP Docs\n",
             "Dockerfile": "FROM python:3.13\n",
             "tests/test_orders.py": "def test_ok(): pass\n",
-            ".env.local": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=18082\n",
-            ".env.test": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=18082\n",
-            ".env.production": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=18082\n",
+            ".env.local": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=15017\n",
+            ".env.test": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=15017\n",
+            ".env.production": "APP_SERVICE_VERSION=1.1.0\nSERVER_PORT=15017\n",
         }.items():
             write_text(mcp_dir / rel, body)
         write_json(mcp_dir / "template.json", {"name": "mcp-service-template", "version": "0.3.0"})

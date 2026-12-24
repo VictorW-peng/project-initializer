@@ -1,10 +1,49 @@
 {
   "id": "java-service",
   "runtime": {"health_path": "/health"},
+  "docker": {"dockerfile": "Dockerfile", "container_port": 15013},
   "source_repo": "app",
   "source_subdir": "java-service-template",
   "exclude": ["docs/initialization.md"],
   "standards": ["java", "templates/service-feature-design.md"],
   "port_key": "SERVICE_PORT",
-  "original_port": 18084
+  "original_port": 15013,
+  "upgrade": {
+    "protected": [
+      "src/main/java/**",
+      "src/test/java/**",
+      "application.json",
+      "docs/STATUS.md",
+      "docs/feature-selection.md"
+    ],
+    "merge": [
+      "template.json",
+      "pom.xml",
+      ".mvn/maven-settings.xml",
+      "src/main/resources/application*.yml",
+      ".env.local",
+      ".env.test",
+      ".env.production",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml",
+      ".gitignore",
+      "scripts/linux/project.sh",
+      "scripts/windows/project.ps1",
+      "AGENTS.md",
+      "README.md",
+      "docs/README.md",
+      "docs/development.md",
+      "docs/operations.md"
+    ],
+    "entry_globs": [
+      "service.sh",
+      "service.ps1",
+      "scripts/**",
+      "deploy/**",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml"
+    ]
+  }
 }

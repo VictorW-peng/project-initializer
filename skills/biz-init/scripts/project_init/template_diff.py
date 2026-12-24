@@ -8,7 +8,9 @@ import re
 from tempfile import TemporaryDirectory
 
 from . import doctor
-from .common import blocked, check_path, contract, read_json, set_env, write_json
+from .common import (
+    APP_TEMPLATES, ENVIRONMENTS, LEGACY_TEMPLATES, blocked, check_path, contract, read_json, set_env, write_json,
+)
 from .plan import MANIFEST
 from .source import resolve_revisions
 
@@ -115,10 +117,18 @@ def _load_rules(spec: dict, target_backend_tree: Path) -> tuple[list[str], list[
 
 
 def _denoise(tree: Path, role: str, spec: dict, manifest: dict) -> None:
+    service_root = _resolve_service_root(tree, spec)
+    port = manifest["components"][role]["ports"]["http"]
+    port_key = spec.get("port_key")
     if role == "agent":
-        env_example = tree / spec["source_subdir"] / ".env.example"
+        env_example = service_root / ".env.example"
         if env_example.is_file():
-            set_env(env_example, {"SERVER_PORT": manifest["components"][role]["ports"]["http"]})
+            set_env(env_example, {"SERVER_PORT": port})
+    elif port_key:
+        for env in ENVIRONMENTS:
+            env_file = service_root / f".env.{env}"
+            if env_file.is_file():
+                set_env(env_file, {port_key: port})
 
 
 def _is_excluded(rel: str, exclude: tuple[str, ...]) -> bool:
@@ -195,12 +205,10 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     components = manifest["components"]
     if role not in components:
         raise ValueError(f"业务项目未安装组件 {role}，已有组件：{', '.join(components)}")
-    if role == "frontend":
-        raise ValueError("请指定 backend 或独立组件角色进行模板差异对比")
     part = components[role]
     spec = contract(part["template"])
-    if part["template"].endswith("-react"):
-        raise ValueError(f"组件 {role}（{part['template']}）的模板升级适配尚未完成，暂不支持 template-diff / template-sync")
+    if part["template"] in LEGACY_TEMPLATES:
+        raise ValueError(f"组件 {role}（{part['template']}）属于旧版耦合全栈清单，暂不支持 template-diff / template-sync")
     repo_key = spec["source_repo"]
     is_agent = role == "agent"
     base_rev = from_commit or part.get("source_commit")
@@ -401,8 +409,10 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     if manifest["wiring"].get("agent") and role == "agent" and frontend_changed:
         front_dir = manifest["components"].get("frontend", {}).get("dir", "frontend")
         warnings.append(f"Agent 前端模块有变更，请同步核对 {front_dir}/package.json、依赖锁及 AgentRoute.tsx 接线。")
-    if role == "mcp" and any(Path(item["path"]).name == "template.json" for item in merge_files):
-        warnings.append("MCP 模板版本（template.json）已变化，验证通过后请同步 template.json 并运行 template-finalize 更新 application.json 与项目清单。")
+    if any(Path(item["path"]).name == "template.json" for item in merge_files):
+        warnings.append(
+            f"{role} 的模板版本（template.json）已变化，验证通过后请同步 template.json 并运行 template-finalize 更新 application.json 与项目清单。"
+        )
 
     result = {
         "schema_version": 1,
@@ -596,35 +606,37 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
     components = manifest["components"]
     if role not in components:
         raise ValueError(f"业务项目未安装组件 {role}，已有组件：{', '.join(components)}")
-    if role == "frontend":
-        raise ValueError("请指定 backend 或独立组件角色执行 template-finalize")
+    part = components[role]
+    if part["template"] in LEGACY_TEMPLATES:
+        raise ValueError(f"组件 {role}（{part['template']}）属于旧版耦合全栈清单，暂不支持 template-finalize")
     normalized_commit = commit.strip().lower() if isinstance(commit, str) else ""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", normalized_commit):
         raise ValueError(f"commit 必须是完整的 40 或 64 位十六进制 SHA，收到 {commit!r}")
     if ref is not None and (not isinstance(ref, str) or not re.fullmatch(r"[\w][\w./-]*", ref) or ".." in ref):
         raise ValueError(f"无效的来源 ref {ref!r}")
 
-    part = components[role]
     spec = contract(part["template"])
     repo_key = spec["source_repo"]
     repo_roles = [r for r, item in components.items() if contract(item["template"])["source_repo"] == repo_key]
-    if len(repo_roles) > 1:
-        raise ValueError(f"来源 {repo_key} 下存在多个组件（{', '.join(repo_roles)}），暂不支持单组件 finalize")
 
     new_manifest = deepcopy(manifest)
+    new_manifest["components"][role]["source_commit"] = normalized_commit
     repo_record = new_manifest["sources"]["repos"][repo_key]
-    repo_record["commit"] = normalized_commit
-    if ref is not None:
-        repo_record["ref"] = ref
-    for item_role in repo_roles:
-        new_manifest["components"][item_role]["source_commit"] = normalized_commit
+    all_aligned = all(
+        new_manifest["components"][item_role]["source_commit"] == normalized_commit
+        for item_role in repo_roles
+    )
+    if all_aligned or repo_record.get("commit") is None:
+        repo_record["commit"] = normalized_commit
+        if ref is not None:
+            repo_record["ref"] = ref
 
     dst = target if part["dir"] == "." else target / part["dir"]
     app_path = dst / "application.json"
     app_update = None
     if role == "agent" and app_path.is_file():
         app_update = read_json(app_path)
-        app_update["source"] = deepcopy(repo_record)
+        app_update["source"] = {**deepcopy(repo_record), "commit": normalized_commit}
     elif role == "mcp" and app_path.is_file():
         app_update = read_json(app_path)
         tpl = read_json(dst / "template.json")
@@ -645,6 +657,12 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
             new_manifest["components"][role]["definition_version"] = read_json(demo_contract)["definition_version"]
         else:
             new_manifest["components"][role].pop("definition_version", None)
+    elif part["template"] in APP_TEMPLATES and app_path.is_file() and (dst / "template.json").is_file():
+        app_update = read_json(app_path)
+        tpl = read_json(dst / "template.json")
+        app_update["template"] = tpl["repository"]
+        app_update["template_dir"] = tpl["directory"]
+        app_update["baseline"] = {"version": tpl["version"], "commit": normalized_commit}
 
     planned: list[tuple[Path, dict]] = [(target / MANIFEST, new_manifest)]
     if app_update is not None:

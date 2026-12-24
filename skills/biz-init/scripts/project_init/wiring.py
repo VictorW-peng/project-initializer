@@ -1,4 +1,4 @@
-"""只改 React 宿主。Agent 子树保持与上游一致。"""
+"""Wire Agent frontend module into React host (modern modular registry + legacy compat)."""
 
 import re
 from pathlib import Path
@@ -6,6 +6,12 @@ from pathlib import Path
 from .common import ENVIRONMENTS, read_json, read_text, resource, set_env, write_json, write_text
 from .plan import AGENT_LOCK
 
+# Modern pluggable React frontend host (app-project-templates / react-frontend-template)
+REGISTRY = "src/app/modules/registry.ts"
+MODULE_MANIFEST = "src/modules/agent/manifest.ts"
+MODULE_ROUTE = "src/modules/agent/AgentRoute.tsx"
+
+# Legacy coupled React host (java-react / python-react)
 BRIDGE = "src/modules/AgentRoute.tsx"
 ROUTES = "src/app/routes/app-routes.tsx"
 TOKENS = "src/platform/auth/token-store.ts"
@@ -17,10 +23,10 @@ GUARDS = {
 }
 ENVS = tuple(f".env.{name}" for name in ENVIRONMENTS)
 AGENT_TARGET = re.compile(r"^[ \t]*(?:export[ \t]+)?AGENT_PROXY_TARGET[ \t]*=[ \t]*([^\n#]*)", re.M)
+COMMENTED_AGENT_TARGET = re.compile(r"^[ \t]*#[ \t]*AGENT_PROXY_TARGET[ \t]*=.*$", re.M)
 ROUTE = "    { path: '/chat/*', lazy: () => import('../../modules/AgentRoute') },\n"
 RESET_IMPORT = "import { resetChatIdentity } from '../../modules/agent/core';\n"
 
-# 两套宿主的通用代理正则不同。Agent 独立重写，避免 Python 宿主将 /api/health 改成 /health。
 API_KEY = "[`^${paths.apiBaseUrl}(?:"
 AGENT_KEY = "[`^${paths.apiBaseUrl}/agent(?:[/?]|$)`]"
 AGENT_PROXY = """        %s: {
@@ -40,9 +46,88 @@ def _patch(name: str, text: str, anchor: str, replacement: str, front_dir: str =
     return text.replace(anchor, replacement, 1)
 
 
-def wire(root: Path, manifest: dict) -> None:
-    front_dir = manifest["components"]["frontend"]["dir"]
-    frontend = root / front_dir
+def _is_modern_host(frontend: Path) -> bool:
+    return (frontend / REGISTRY).is_file()
+
+
+def _patch_guardrails(edits: dict[str, str], front_dir: str) -> None:
+    ignore = re.search(r"(?m)^  ignoreFiles: \[[^\]\n]+\]", edits[STYLELINT])
+    if not ignore:
+        raise ValueError(f"{front_dir}/{STYLELINT} 找不到 ignoreFiles 列表，已停止")
+    if "src/modules/agent/**" not in ignore[0]:
+        amended = ignore[0][:-1].rstrip().removesuffix(",") + ", 'src/modules/agent/**']"
+        edits[STYLELINT] = _patch(STYLELINT, edits[STYLELINT], ignore[0], amended, front_dir)
+    for name, agent_dir in GUARDS.items():
+        path = "    const path = join(directory, entry.name);\n"
+        edits[name] = _patch(name, edits[name], path, path + f"    if (path === {agent_dir}) return [];\n", front_dir)
+
+
+def _ensure_markdown_dep(frontend: Path, manifest: dict, front_dir: str) -> None:
+    package_path = frontend / "package.json"
+    package = read_json(package_path)
+    deps = package.setdefault("dependencies", {})
+    if not isinstance(deps, dict):
+        raise ValueError(f"{front_dir}/package.json 的 dependencies 必须是对象")
+    if "react-markdown" not in deps:
+        deps["react-markdown"] = AGENT_LOCK["version"]
+        if "initializer" in manifest:
+            manifest["wiring"]["agent_lock"] = AGENT_LOCK.copy()
+        write_json(package_path, package)
+
+
+def _register_agent_module(text: str, front_dir: str) -> str:
+    if "../../modules/agent/manifest" in text or re.search(r"\bimport\s+agent\b", text):
+        raise ValueError("前端注册表已包含 agent 模块，拒绝覆盖")
+    import_line = "import agent from '../../modules/agent/manifest';\n"
+    anchor = "import type { AppModule } from './module-contract';\n"
+    if text.count(anchor) == 1:
+        text = text.replace(anchor, anchor + "\n" + import_line, 1)
+    else:
+        text = import_line + text
+    stmt = re.search(r"export const appModules\b[^;]+;", text, re.S)
+    if not stmt:
+        raise ValueError(f"{front_dir}/{REGISTRY} 找不到 appModules 注册声明，已停止")
+
+    def _append(m: re.Match) -> str:
+        items = m.group(1).strip()
+        return f"[{items}, agent]" if items else "[agent]"
+
+    updated_stmt = re.sub(r"\[([^\]]*)\]", _append, stmt.group(0))
+    if updated_stmt == stmt.group(0):
+        raise ValueError(f"{front_dir}/{REGISTRY} 无法定位模块数组，已停止")
+    return text[:stmt.start()] + updated_stmt + text[stmt.end():]
+
+
+def _wire_modern(frontend: Path, manifest: dict, front_dir: str) -> None:
+    for rel in (MODULE_MANIFEST, MODULE_ROUTE):
+        if (frontend / rel).exists():
+            raise ValueError(f"{front_dir}/{rel} 已存在，拒绝覆盖")
+    for name in ENVS:
+        if AGENT_TARGET.search(read_text(frontend / name)):
+            raise ValueError(f"{front_dir}/{name} 已有 AGENT_PROXY_TARGET，拒绝覆盖")
+
+    edits = {name: read_text(frontend / name) for name in (REGISTRY, STYLELINT, *GUARDS)}
+    edits[REGISTRY] = _register_agent_module(edits[REGISTRY], front_dir)
+    _patch_guardrails(edits, front_dir)
+    edits[MODULE_MANIFEST] = read_text(resource("templates/frontend/AgentModuleManifest.ts"))
+    edits[MODULE_ROUTE] = read_text(resource("templates/frontend/AgentModuleRoute.tsx"))
+
+    _ensure_markdown_dep(frontend, manifest, front_dir)
+    for name, text in edits.items():
+        write_text(frontend / name, text)
+    target_url = _target(manifest)
+    for name in ENVS:
+        path = frontend / name
+        body = read_text(path)
+        if COMMENTED_AGENT_TARGET.search(body):
+            updated = COMMENTED_AGENT_TARGET.sub(f"AGENT_PROXY_TARGET={target_url}", body, count=1)
+            write_text(path, updated)
+        else:
+            write_text(path, body.rstrip() + "\n\n# Agent 开发代理地址，随 Agent 本机端口设置。\n")
+            set_env(path, {"AGENT_PROXY_TARGET": target_url})
+
+
+def _wire_legacy(frontend: Path, manifest: dict, front_dir: str) -> None:
     bridge = frontend / BRIDGE
     if bridge.exists():
         raise ValueError(f"{front_dir}/{BRIDGE} 已存在，拒绝覆盖")
@@ -74,34 +159,24 @@ def wire(root: Path, manifest: dict) -> None:
         clear + "      resetChatIdentity();\n      token = undefined;",
         front_dir,
     )
-
-    ignore = re.search(r"(?m)^  ignoreFiles: \[[^\]\n]+\]", edits[STYLELINT])
-    if not ignore:
-        raise ValueError(f"{front_dir}/{STYLELINT} 找不到 ignoreFiles 列表，已停止")
-    if "src/modules/agent/**" not in ignore[0]:
-        amended = ignore[0][:-1].rstrip().removesuffix(",") + ", 'src/modules/agent/**']"
-        edits[STYLELINT] = _patch(STYLELINT, edits[STYLELINT], ignore[0], amended, front_dir)
-    for name, agent_dir in GUARDS.items():
-        path = "    const path = join(directory, entry.name);\n"
-        edits[name] = _patch(name, edits[name], path, path + f"    if (path === {agent_dir}) return [];\n", front_dir)
-
+    _patch_guardrails(edits, front_dir)
     edits[BRIDGE] = read_text(resource("templates/frontend/AgentRoute.tsx"))
-    package_path = frontend / "package.json"
-    package = read_json(package_path)
-    deps = package.setdefault("dependencies", {})
-    if not isinstance(deps, dict):
-        raise ValueError(f"{front_dir}/package.json 的 dependencies 必须是对象")
-    if "react-markdown" not in deps:
-        deps["react-markdown"] = AGENT_LOCK["version"]
-        if "initializer" in manifest:
-            manifest["wiring"]["agent_lock"] = AGENT_LOCK.copy()
-        write_json(package_path, package)
+    _ensure_markdown_dep(frontend, manifest, front_dir)
     for name, text in edits.items():
         write_text(frontend / name, text)
     for name in ENVS:
         path = frontend / name
         write_text(path, read_text(path).rstrip() + "\n\n# Agent 开发代理地址，随 Agent 本机端口设置。\n")
         set_env(frontend / name, {"AGENT_PROXY_TARGET": _target(manifest)})
+
+
+def wire(root: Path, manifest: dict) -> None:
+    front_dir = manifest["components"]["frontend"]["dir"]
+    frontend = root / front_dir
+    if _is_modern_host(frontend):
+        _wire_modern(frontend, manifest, front_dir)
+    else:
+        _wire_legacy(frontend, manifest, front_dir)
 
 
 def _check_nginx(conf: str, base: str, errors: list[str]) -> None:
@@ -130,25 +205,46 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
     for entry in ("index.ts", "core/index.ts", "components/ChatPage.tsx", "renderers/index.ts", "style.css"):
         if not (frontend / "src/modules/agent" / entry).is_file():
             errors.append(f"缺少 {front_dir}/src/modules/agent/{entry}")
-    bridge = read(BRIDGE)
-    if not all(part in bridge for part in ("<AuthGuard>", "<ChatProvider", "<ChatPage")):
-        errors.append(f"{front_dir}/{BRIDGE} 缺失或未挂载受保护的聊天页面")
-    route = r"""path:\s*['"]/chat/\*['"],\s*lazy:\s*\(\)\s*=>\s*import\(['"]\.\./\.\./modules/AgentRoute['"]\)"""
-    if not re.search(route, read(ROUTES)):
-        errors.append(f"{front_dir}/{ROUTES} 缺少 /chat/* 懒加载路由")
-    tokens = read(TOKENS)
-    if RESET_IMPORT.strip() not in tokens or tokens.count("resetChatIdentity();") < 2:
-        errors.append(f"{front_dir}/{TOKENS} 缺少登录态切换重置")
+
+    if _is_modern_host(frontend):
+        mod_manifest = read(MODULE_MANIFEST)
+        if not all(part in mod_manifest for part in ("id: 'agent'", "/chat/*", "resetChatIdentity", "AGENT_PROXY_TARGET")):
+            errors.append(f"{front_dir}/{MODULE_MANIFEST} 缺失或模块声明不完整")
+        mod_route = read(MODULE_ROUTE)
+        if not all(part in mod_route for part in ("<ChatProvider", "<ChatPage")):
+            errors.append(f"{front_dir}/{MODULE_ROUTE} 缺失或未挂载聊天页面")
+        reg = read(REGISTRY)
+        if "../../modules/agent/manifest" not in reg or not re.search(r"appModules\b[^;]*\bagent\b", reg, re.S):
+            errors.append(f"{front_dir}/{REGISTRY} 未注册 agent 模块")
+        vite = re.sub(r"(?m)^\s*//.*", "", read(VITE))
+        agent_pos = vite.find("`${paths.apiBaseUrl}/agent/`")
+        api_pos = vite.find("proxy[`^${paths.apiBaseUrl}")
+        if not (0 <= agent_pos < api_pos):
+            errors.append(f"{front_dir}/vite.config.ts 应在通用 /api 之前配置 /api/agent 代理")
+        site_conf = read("deploy/nginx/site.conf.template")
+        if "${AGENT_LOCATION}" not in site_conf or site_conf.find("${AGENT_LOCATION}") > site_conf.find("location ^~ ${BASE}api/"):
+            errors.append(f"{front_dir}/deploy/nginx/site.conf.template 应在通用 api 之前保留 AGENT_LOCATION 代理插槽")
+    else:
+        bridge = read(BRIDGE)
+        if not all(part in bridge for part in ("<AuthGuard>", "<ChatProvider", "<ChatPage")):
+            errors.append(f"{front_dir}/{BRIDGE} 缺失或未挂载受保护的聊天页面")
+        route = r"""path:\s*['"]/chat/\*['"],\s*lazy:\s*\(\)\s*=>\s*import\(['"]\.\./\.\./modules/AgentRoute['"]\)"""
+        if not re.search(route, read(ROUTES)):
+            errors.append(f"{front_dir}/{ROUTES} 缺少 /chat/* 懒加载路由")
+        tokens = read(TOKENS)
+        if RESET_IMPORT.strip() not in tokens or tokens.count("resetChatIdentity();") < 2:
+            errors.append(f"{front_dir}/{TOKENS} 缺少登录态切换重置")
+        vite = re.sub(r"(?m)^\s*//.*", "", read(VITE))
+        agent, api = vite.find(AGENT_KEY), vite.find(API_KEY)
+        if not (0 <= agent < api and "values.AGENT_PROXY_TARGET" in vite[agent:api]):
+            errors.append(f"{front_dir}/vite.config.ts 应在通用 /api 之前配置 /api/agent 代理")
+        nginx = root / "deploy/nginx/default.conf"
+        _check_nginx(read_text(nginx) if nginx.is_file() else "", manifest["project"]["public_path"], errors)
+
     for name in ENVS:
         targets = AGENT_TARGET.findall(read(name))
         if [value.strip() for value in targets] != [_target(manifest)]:
             errors.append(f"{front_dir}/{name} 应配置 AGENT_PROXY_TARGET={_target(manifest)}")
-    vite = re.sub(r"(?m)^\s*//.*", "", read(VITE))
-    agent, api = vite.find(AGENT_KEY), vite.find(API_KEY)
-    if not (0 <= agent < api and "values.AGENT_PROXY_TARGET" in vite[agent:api]):
-        errors.append(f"{front_dir}/vite.config.ts 应在通用 /api 之前配置 /api/agent 代理")
-    nginx = root / "deploy/nginx/default.conf"
-    _check_nginx(read_text(nginx) if nginx.is_file() else "", manifest["project"]["public_path"], errors)
 
     if "src/modules/agent/**" not in read(STYLELINT):
         errors.append(f"{front_dir}/{STYLELINT} 未排除 Agent 子树")

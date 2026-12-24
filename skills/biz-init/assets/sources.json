@@ -1,9 +1,9 @@
 {
   "source_mode": "git",
   "app": {
-    "url": "https://github.com/percy-source/app-service-platform.git",
-    "ref": "main",
-    "local_path": "../../../../app-service-platform"
+    "url": "https://github.com/VictorW-peng/app-project-templates.git",
+    "ref": "master",
+    "local_path": "../../../../app-project-templates"
   },
   "agent": {
     "url": "https://github.com/VictorW-peng/agent-service-template.git",

@@ -47,8 +47,15 @@ def write_json(path: Path, data: dict) -> None:
     write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+LEGACY_TEMPLATES = ("java-react", "python-react")
+APP_TEMPLATES = (
+    "react-frontend", "java-backend", "python-backend", "java-service", "python-service",
+)
+TEMPLATES = (*APP_TEMPLATES, "agent", "mcp", *LEGACY_TEMPLATES)
+
+
 def contract(template: str) -> dict:
-    if template not in ("java-react", "python-react", "java-service", "python-service", "agent", "mcp"):
+    if template not in TEMPLATES:
         raise ValueError(f"未知模板 {template}")
     return read_json(resource(f"manifests/{template}.json"))
 

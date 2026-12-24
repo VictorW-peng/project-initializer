@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 import time
 
 from . import doctor, root_assets, standards, wiring
-from .common import check_path, read_text, write_json, write_text
+from .common import LEGACY_TEMPLATES, check_path, read_text, write_json, write_text
 from .exporters.agent_exporter import export_agent
-from .exporters.manifest_exporter import export_base
+from .exporters.manifest_exporter import export_component
 from .exporters.mcp_exporter import export_mcp
 from .plan import MANIFEST, replan
 from .source import git, resolve
@@ -22,10 +22,13 @@ def empty_target(target):
 def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
     parts = manifest["components"]
     for role in roles:
-        if progress and role != "frontend":
+        template = parts[role]["template"]
+        if progress and not (role == "frontend" and template in LEGACY_TEMPLATES):
             progress(role)
-        if role in ("backend", "algorithm"):
-            export_base(root, sources["app"], manifest, role)
+        if role == "frontend" and template not in LEGACY_TEMPLATES:
+            export_component(root, sources["app"], manifest, role)
+        elif role in ("backend", "algorithm"):
+            export_component(root, sources["app"], manifest, role)
         elif role == "agent":
             export_agent(root, sources["agent"], manifest)
         elif role == "mcp":
@@ -119,8 +122,11 @@ def safe_target(root, relative):
 
 def prepare_host(root, stage, originals, frontend_dir):
     """Only the files touched by wiring are inputs. No caches or personal files."""
-    names = [wiring.ROUTES, wiring.TOKENS, wiring.VITE, wiring.STYLELINT, *wiring.GUARDS,
-             *wiring.ENVS, "package.json", "src/app/routes/route-constants.ts"]
+    if (root / frontend_dir / wiring.REGISTRY).is_file():
+        names = [wiring.REGISTRY, wiring.STYLELINT, *wiring.GUARDS, *wiring.ENVS, "package.json"]
+    else:
+        names = [wiring.ROUTES, wiring.TOKENS, wiring.VITE, wiring.STYLELINT, *wiring.GUARDS,
+                 *wiring.ENVS, "package.json", "src/app/routes/route-constants.ts"]
     for name in names:
         rel = Path(frontend_dir) / name
         originals[rel] = safe_target(root, rel).read_bytes()

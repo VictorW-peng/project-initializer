@@ -95,7 +95,7 @@ class ScriptTests(unittest.TestCase):
         class Probe(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
-                self.send_response(200 if self.path == "/reports/" else 503)
+                self.send_response(200 if self.path == "/reports/runtime-config.json" else 503)
                 self.end_headers()
 
             def log_message(self, *args):
@@ -120,8 +120,8 @@ class ScriptTests(unittest.TestCase):
             self.assertIn(f"frontend {ports[0]} Accessible", out)
             self.assertIn(f"backend {ports[1]} Not ready", out)
             self.assertIn(f"algorithm {ports[2]} Unknown", out)
-            self.assertIn("agent 15002 Stopped", out)
-            self.assertEqual(requests, ["/health/readiness", "/reports/"])
+            self.assertIn("agent 15016 Stopped", out)
+            self.assertEqual(requests, ["/health/readiness", "/reports/runtime-config.json"])
 
     def test_unified_service_entrypoint_auto_detection(self):
         for entry in ("service", "dev"):
@@ -146,10 +146,10 @@ class ScriptTests(unittest.TestCase):
                         "if [[ $1 == status ]]; then exit 3; fi\n"
                         f"echo \"{entry}-$1 $2\"\n",
                     )
-                write_text(self.root / ".env.example", "SERVER_PORT=15002\n")
+                write_text(self.root / ".env.example", "SERVER_PORT=15016\n")
                 write_text(self.root / "pyproject.toml", "[project]\nname='demo'\n")
                 write_text(self.root / "uv.lock", "version = 1\n")
                 self.assertIn(f"{entry}-install", self.invoke("install", SELECT, "agent"))
                 self.assertIn(f"{entry}-start test", self.invoke("dev", "start", "test", SELECT, "agent"))
                 self.assertIn(f"{entry}-stop", self.invoke("dev", "stop", SELECT, "agent"))
-                self.assertIn("agent 15002 Stopped", self.invoke("dev", "status", SELECT, "agent"))
+                self.assertIn("agent 15016 Stopped", self.invoke("dev", "status", SELECT, "agent"))

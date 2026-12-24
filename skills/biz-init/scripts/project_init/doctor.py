@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 
-from .common import ENVIRONMENTS, blocked, check_path, contract, read_json, read_text
+from .common import APP_TEMPLATES, ENVIRONMENTS, LEGACY_TEMPLATES, blocked, check_path, contract, read_json, read_text
 from .plan import MANIFEST, validate_manifest
 from .root_assets import component_lines
 from .source import git
@@ -90,6 +90,33 @@ def value(path, key, expected, errors):
         errors.append(f"{path.parent.name}/{path.name} 的 {key} 与项目配置不一致")
 
 
+def _check_app_identity(dst: Path, role: str, part: dict, m: dict, report: Report) -> None:
+    app_path = dst / "application.json"
+    tpl_path = dst / "template.json"
+    if not app_path.is_file() or not tpl_path.is_file():
+        return
+    app = read_json(app_path)
+    tpl = read_json(tpl_path)
+    expected_name = f"{m['project']['id']}-{role}"
+    if app.get("name") != expected_name or app.get("version") != m["project"]["version"]:
+        report.errors.append(f"{role}/application.json 项目身份不符")
+    if app.get("project_dir") != part["dir"]:
+        report.errors.append(f"{role}/application.json project_dir 与布局不一致")
+    base = app.get("baseline")
+    if (
+        not isinstance(base, dict)
+        or app.get("template") != tpl.get("repository")
+        or app.get("template_dir") != tpl.get("directory")
+        or base.get("version") != tpl.get("version")
+    ):
+        report.errors.append(f"{role}/application.json 与 template.json 不一致")
+    elif part.get("source_commit"):
+        if base.get("commit") != part["source_commit"]:
+            report.errors.append(f"{role}/application.json 来源提交与项目清单不一致")
+    elif not base.get("commit"):
+        report.warnings.append(f"{role}/application.json 缺少模板基线 commit，正式发布前需补齐")
+
+
 def inspect_component(root, role, part, m, visible, report):
     errors = report.errors
     directory = Path(part["dir"])
@@ -108,8 +135,17 @@ def inspect_component(root, role, part, m, visible, report):
         entries += ["start.sh", "stop.sh", "windows/start.ps1", "windows/stop.ps1"]
         if "initializer" in m:
             entries += ["install.sh", "windows/install.ps1"]
+
+    has_modern_app_meta = template in APP_TEMPLATES and (
+        template in ("react-frontend", "java-backend", "python-backend") or (dst / "template.json").is_file()
+    )
+    if has_modern_app_meta:
+        entries.extend(["template.json", "application.json", "Dockerfile"])
+
     if role == "frontend":
         entries.extend(["package.json", "package-lock.json", "vite.config.ts", "src/app/App.tsx"])
+        if template == "react-frontend":
+            entries.extend(["src/app/modules/registry.ts", "deploy/nginx/site.conf.template"])
         key = "FRONTEND_PORT"
     elif role in ("agent", "mcp"):
         entries.extend(["template.json", "application.json", "scripts/template.py", "pyproject.toml", "uv.lock"])
@@ -122,6 +158,10 @@ def inspect_component(root, role, part, m, visible, report):
         if not (dst / "tests").is_dir():
             errors.append(f"{role} 缺少工程测试")
     require(root, [(directory / s).as_posix() for s in entries], errors)
+
+    if has_modern_app_meta:
+        _check_app_identity(dst, role, part, m, report)
+
     if role == "agent":
         report.warnings.append("Agent 正式认证需按业务核验 AccessPolicy")
         if "mcp" in m["components"]:
@@ -163,10 +203,13 @@ def inspect_component(root, role, part, m, visible, report):
         value(path, key, part["ports"]["http"], errors)
         if role == "frontend":
             value(path, "PUBLIC_PATH", m["project"]["public_path"], errors)
-            backend_port = m["components"]["backend"]["ports"]["http"]
-            value(path, "API_PROXY_TARGET", f"http://127.0.0.1:{backend_port}", errors)
-        if role == "backend" and template == "java-react":
-            value(path, "PYTHON_SERVICE_ENABLED", "false", errors)
+            if "backend" in m["components"]:
+                backend_port = m["components"]["backend"]["ports"]["http"]
+                value(path, "API_PROXY_TARGET", f"http://127.0.0.1:{backend_port}", errors)
+        if role == "backend" and template in ("java-backend", "java-react"):
+            vals = re.findall(r"^PYTHON_SERVICE_ENABLED=(.*)$", read_text(path), re.M)
+            if vals and vals != ["false"]:
+                report.warnings.append(f"{path.parent.name}/{path.name} 已启用 PYTHON_SERVICE_ENABLED，请核对下游接口与令牌")
         if role == "mcp":
             if version is not None:
                 value(path, "APP_SERVICE_VERSION", version, errors)
@@ -187,7 +230,7 @@ def inspect(root: Path) -> Report:
         require(root, ROOT_FILES, errors)
         if "initializer" in m:
             inspect_scripts(root, m, errors)
-        if "frontend" in parts:
+        if "frontend" in parts and parts["frontend"]["template"] in LEGACY_TEMPLATES:
             require(root, ["deploy/nginx/default.conf"], errors)
         if m["standards"]:
             require(root, ["standards/README.md"], errors)

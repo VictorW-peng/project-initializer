@@ -1,0 +1,59 @@
+{
+  "id": "react-frontend",
+  "runtime": {"health_path": "/runtime-config.json"},
+  "docker": {"dockerfile": "Dockerfile", "container_port": 15010},
+  "source_repo": "app",
+  "source_subdir": "react-frontend-template",
+  "exclude": [],
+  "standards": ["auth-contract.md"],
+  "port_key": "FRONTEND_PORT",
+  "original_port": 15010,
+  "upgrade": {
+    "protected": [
+      "src/modules/**",
+      "src/generated/**",
+      "openapi/**",
+      "application.json",
+      "docs/STATUS.md"
+    ],
+    "merge": [
+      "template.json",
+      "package.json",
+      "package-lock.json",
+      ".npmrc",
+      "src/app/modules/registry.ts",
+      "stylelint.config.mjs",
+      "vite.config.ts",
+      "tests/business-module-guardrails.test.mjs",
+      "tests/style-guardrails.test.mjs",
+      "tests/readme.test.mjs",
+      "tests/tool-config.test.mjs",
+      "tests/e2e/**",
+      "runtime-config/**",
+      "public/runtime-config.json",
+      "public/integration/manifest.json",
+      ".env.local",
+      ".env.test",
+      ".env.production",
+      "build.env",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml",
+      ".gitignore",
+      "scripts/windows/project.ps1",
+      "AGENTS.md",
+      "README.md",
+      "docs/guide.md",
+      "docs/standards/frontend/enterprise-frontend-stack-decisions.md"
+    ],
+    "entry_globs": [
+      "service.sh",
+      "service.ps1",
+      "scripts/**",
+      "deploy/**",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml"
+    ]
+  }
+}

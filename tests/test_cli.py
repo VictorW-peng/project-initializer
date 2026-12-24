@@ -46,10 +46,13 @@ class CommandTests(CommandCase):
 
     def test_reject_before_write(self):
         for args in (["--base", "none"], ["--base", "java-react", "--layout", "flat"],
+                     ["--base", "react-frontend", "--layout", "flat"],
+                     ["--base", "java-react", "--frontend", "react-frontend"],
                      ["--base", "python-service", "--public-path", "/"],
-                     ["--base", "java-react", "--port", "backend=8001"],
+                     ["--base", "java-react", "--port", "backend=15010"],
                      ["--base", "java-service", "--port", "backend=0"],
                      ["--base", "java-react", "--public-path", "/a/../b"],
+                     ["--base", "java-service", "--project-id", "3d-app"],
                      ["--base", "java-service", "--project-id", "../escape"]):
             with self.subTest(args=args):
                 self.cli("new", self.root, "--name", "demo", *args, ok=False)
@@ -63,19 +66,34 @@ class CommandTests(CommandCase):
             self.cli("add", "agent", "--target", self.root, ok=False)
         self.cli("new", self.root, "--base", "java-service", "--name", "demo", ok=False)
 
-    def test_dry_run_config(self):
+    def test_dry_run_config_and_modular_flags(self):
         config = self.work / "settings.json"
-        write_json(config, dict(name="中文名", base="python-react", target_dir=str(self.work / "my-test"),
-                                source_mode="git", capabilities=["agent"], ports={"agent": 15010}))
+        write_json(config, dict(name="中文名", frontend="react-frontend", backend="python-backend",
+                                target_dir=str(self.work / "my-test"),
+                                source_mode="git", capabilities=["agent"], ports={"agent": 15026}))
         output = self.cli("new", "--config", config, "--port", "agent=12345", "--dry-run")
         plan = json.loads(output)
         self.assertEqual(plan["project"]["id"], "my-test")
+        self.assertEqual(plan["components"]["frontend"]["template"], "react-frontend")
+        self.assertEqual(plan["components"]["frontend"]["ports"]["http"], 15010)
+        self.assertEqual(plan["components"]["backend"]["template"], "python-backend")
+        self.assertEqual(plan["components"]["backend"]["ports"]["http"], 15012)
         self.assertEqual(plan["components"]["agent"]["ports"]["http"], 12345)
         self.assertEqual(plan["components"]["frontend"]["dir"], "services/frontend")
         self.assertEqual(plan["components"]["backend"]["dir"], "services/backend")
         self.assertEqual(plan["components"]["agent"]["dir"], "services/agent")
         self.assertEqual(plan["components"]["agent"]["frontend_dir"], "services/frontend/src/modules/agent")
         self.assertEqual(list(self.work.iterdir()), [config])
+
+        # Direct modular CLI flags: frontend + agent without local backend.
+        fe_out = json.loads(self.cli(
+            "new", self.work / "fe-agent", "--name", "ChatApp",
+            "--frontend", "react-frontend", "--backend", "none", "--capabilities", "agent",
+            "--source-mode", "git", "--dry-run",
+        ))
+        self.assertEqual(set(fe_out["components"]), {"frontend", "agent"})
+        self.assertTrue(fe_out["wiring"]["agent"])
+        self.assertEqual(fe_out["components"]["agent"]["ports"]["http"], 15016)
 
     def test_mixed_legacy_and_services_dirs_rejected(self):
         legacy = project_plan(self.root, "legacy", "java-react", services_dir="")
@@ -95,8 +113,18 @@ class CommandTests(CommandCase):
         self.cli("doctor", self.root, ok=False)
 
     def test_interactive_cancel(self):
-        with patch("builtins.input", side_effect=[str(self.root), "example", "none", "agent", "", "n"]):
+        with patch("builtins.input", side_effect=[str(self.root), "example", "none", "none", "agent", "", "n"]):
             self.cli("new", "--interactive", "--source-mode", "git")
+        self.assertFalse(self.root.exists())
+
+    def test_interactive_defaults_include_frontend_backend_and_agent(self):
+        with patch("builtins.input", side_effect=[str(self.root), "example", "", "", "", "", "n"]):
+            out = self.cli("new", "--interactive", "--source-mode", "git")
+        plan = json.loads(out)
+        self.assertEqual(set(plan["components"]), {"frontend", "backend", "agent"})
+        self.assertEqual(plan["components"]["frontend"]["template"], "react-frontend")
+        self.assertEqual(plan["components"]["backend"]["template"], "java-backend")
+        self.assertEqual(plan["components"]["agent"]["ports"]["http"], 15016)
         self.assertFalse(self.root.exists())
 
     def test_capabilities_whitespace_and_null_sources(self):
@@ -251,7 +279,9 @@ class IntegrationTests(CommandCase):
         return output
 
     def test_services(self):
-        for base, caps in [("python-service", []), ("java-service", []), ("none", ["agent"]), ("none", ["mcp"])]:
+        for base, caps in [("python-service", []), ("java-service", []),
+                           ("java-backend", []), ("python-backend", []),
+                           ("none", ["agent"]), ("none", ["mcp"])]:
             for flat in (False, True):
                 with self.subTest(base=base, caps=caps, flat=flat):
                     self.root = self.work / f"{base}-{''.join(caps)}-{flat}"
@@ -292,7 +322,7 @@ class IntegrationTests(CommandCase):
         edited = ("README.md", "docs/README.md")
         for path in edited:
             (self.root / path).write_bytes(b"# Team documentation\r\n")
-        output = self.cli("add", "mcp", "--target", self.root)
+        output = self.cli("add", "mcp", "--target", self.root, "--source-mode", "local")
         for path in edited:
             self.assertIn(f"保留已修改的 {path}", output)
             self.assertEqual((self.root / path).read_bytes(), b"# Team documentation\r\n")
@@ -306,10 +336,10 @@ class IntegrationTests(CommandCase):
         self.create("python-react")
         self.assertFalse((self.root / "services/frontend/src/modules/agent").exists())
         self.assertIn("services/backend/src/app/bootstrap/", read_text(self.root / "AGENTS.md"))
-        (self.root / "docs/development.md").unlink()
-        self.assertIn("development.md", self.cli("doctor", self.root, ok=False))
+        (self.root / "services/backend/application.json").unlink()
+        self.assertIn("application.json", self.cli("doctor", self.root, ok=False))
         rules = self.root / "services/frontend/AGENTS.md"
-        rules.write_text(read_text(rules) + "\n[broken](../standards/missing.md)\n", encoding="utf-8")
+        rules.write_text(read_text(rules) + "\n[broken](../../standards/missing.md)\n", encoding="utf-8")
         self.cli("doctor", self.root, ok=False)
 
     def test_frontend_routes(self):
@@ -323,9 +353,12 @@ class IntegrationTests(CommandCase):
                     self.assertIn("sync-agent-lock.cjs", [p.name for p in (self.root / "scripts").iterdir()])
                     self.assertEqual(read_json(self.root / MANIFEST)["wiring"]["agent_lock"],
                                      {"dependency": "react-markdown", "version": "10.1.0"})
-                    self.assertIn(path + "api/agent/", read_text(self.root / "deploy/nginx/default.conf"))
+                    self.assertIn("services/frontend/src/modules/agent", read_text(self.root / "project-manifest.json"))
                     self.assertIn("AGENT_PROXY_TARGET=http://127.0.0.1:15073", read_text(self.root / "services/frontend/.env.test"))
-                    (self.root / "services/frontend/src/modules/AgentRoute.tsx").unlink()
+                    self.assertTrue((self.root / "services/frontend/src/modules/agent/manifest.ts").is_file())
+                    self.assertTrue((self.root / "services/frontend/src/modules/agent/AgentRoute.tsx").is_file())
+                    self.assertIn("agent", read_text(self.root / "services/frontend/src/app/modules/registry.ts"))
+                    (self.root / "services/frontend/src/modules/agent/AgentRoute.tsx").unlink()
                     self.cli("doctor", self.root, ok=False)
 
     def test_incremental(self):
@@ -338,7 +371,7 @@ class IntegrationTests(CommandCase):
         cfg = self.root / "deploy/compose.yaml"
         original = cfg.read_bytes()
         cfg.write_bytes(original + b"# custom")
-        self.cli("add", "agent", "--target", self.root, ok=False)
+        self.cli("add", "agent", "--target", self.root, "--source-mode", "local", ok=False)
         self.assertFalse((self.root / "services/agent").exists())
         cfg.write_bytes(original)
         # Simulate the post-initialization skill and the team's edits, without a triage installation.
@@ -354,7 +387,7 @@ class IntegrationTests(CommandCase):
             (self.root / name).write_text(f"# 团队维护 {name}\n", encoding="utf-8")
         saved = {p: p.read_bytes() for p in [rules, *(self.root / name for name in owned)]}
         for cap in ("agent", "algorithm", "mcp"):
-            result = self.cli("add", cap, "--target", self.root)
+            result = self.cli("add", cap, "--target", self.root, "--source-mode", "local")
             self.assertIn("保留已修改的 AGENTS.md", result)
             self.cli("doctor", self.root)
             for path, data in saved.items():
@@ -364,7 +397,7 @@ class IntegrationTests(CommandCase):
             self.assertIn(f"| {cap} |", read_text(self.root / "README.md"))
             self.assertIn(f"../services/{cap}/docs/", read_text(self.root / "docs/README.md"))
             self.assertEqual(business.read_text(), "keep me")
-            self.cli("add", cap, "--target", self.root, ok=False)
+            self.cli("add", cap, "--target", self.root, "--source-mode", "local", ok=False)
         self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), "1")
         self.assertIn("renderers/index.ts", read_text(self.root / "services/agent/docs/business-agent.md"))
 
@@ -373,7 +406,7 @@ class IntegrationTests(CommandCase):
         del plan["initializer"]
         assembly.create(self.root, plan, configuration(None), no_commit=True)
         self.cli("doctor", self.root)
-        self.cli("add", "agent", "--target", self.root)
+        self.cli("add", "agent", "--target", self.root, "--source-mode", "local")
         self.cli("doctor", self.root)
         old = read_json(self.root / MANIFEST)
         self.assertNotIn("initializer", old)
@@ -390,10 +423,10 @@ class IntegrationTests(CommandCase):
         self.assertEqual(plan["project"]["version"], "2.1.3")
         dev = self.root / "scripts/dev.sh"
         content = read_text(dev)
-        dev.write_text(content.replace("15002", "15003"), encoding="utf-8")
+        dev.write_text(content.replace("15016", "15099"), encoding="utf-8")
         self.assertIn("scripts/dev.sh", self.cli("doctor", self.root, ok=False))
         dev.write_text(content + "# team edit\n", encoding="utf-8")
-        self.assertIn("dev.sh", self.cli("add", "mcp", "--target", self.root, ok=False))
+        self.assertIn("dev.sh", self.cli("add", "mcp", "--target", self.root, "--source-mode", "local", ok=False))
         self.assertFalse((self.root / "services/mcp").exists())
         self.assertEqual(read_json(self.root / MANIFEST), plan)
         (self.root / "scripts/check.ps1").unlink()
@@ -404,7 +437,7 @@ class IntegrationTests(CommandCase):
 
     def test_git_sources(self):
         sources = self.work / "sources.json"
-        write_json(sources, {key: {"url": config["local_path"].as_uri(), "ref": "main"}
+        write_json(sources, {key: {"url": config["local_path"].as_uri(), "ref": config["ref"]}
                              for key, config in configuration(None).items()})
         self.create("python-react", "agent", "mcp", overrides=("--sources", sources, "--source-mode", "git"))
         self.assertNotIn("file://", read_text(self.root / MANIFEST))
@@ -413,7 +446,7 @@ class IntegrationTests(CommandCase):
         repo = configuration(None)["agent"]["local_path"]
         config = self.work / "mirror.json"
         write_json(config, {"agent": {"url": repo.as_uri(), "ref": "main"}})
-        with patch("builtins.input", side_effect=[str(self.root), "example", "none", "agent", "", "y"]):
+        with patch("builtins.input", side_effect=[str(self.root), "example", "none", "none", "agent", "", "y"]):
             self.cli("new", "--interactive", "--source-mode", "git", "--sources", config, "--no-commit")
         manifest = read_json(self.root / MANIFEST)
         expected = git(repo, "rev-parse", "refs/heads/main")

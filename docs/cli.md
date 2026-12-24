@@ -3,11 +3,11 @@
 所有命令均通过 `biz-init` Skill 目录的 [skills/biz-init/scripts/cli.py](../skills/biz-init/scripts/cli.py) 直接运行，无需 `pip install`：
 
 ```powershell
-python -B "<skills_dir>\biz-init\scripts\cli.py" new ../orders --name 订单助手 --base java-react --capabilities agent --public-path /tools/ --dry-run
-python -B "<skills_dir>\biz-init\scripts\cli.py" new ../orders --name 订单助手 --base java-react --capabilities agent --public-path /tools/
+python -B "<skills_dir>\biz-init\scripts\cli.py" new ../orders --name 订单助手 --frontend react-frontend --backend java-backend --capabilities agent --public-path /tools/ --dry-run
+python -B "<skills_dir>\biz-init\scripts\cli.py" new ../orders --name 订单助手 --frontend react-frontend --backend java-backend --capabilities agent --public-path /tools/
 python -B "<skills_dir>\biz-init\scripts\cli.py" doctor ../orders --json
-python -B "<skills_dir>\biz-init\scripts\cli.py" add algorithm --target ../orders --port algorithm=18090
-python -B "<skills_dir>\biz-init\scripts\cli.py" template-diff agent --target ../orders --ref main
+python -B "<skills_dir>\biz-init\scripts\cli.py" add algorithm --target ../orders --port algorithm=15025
+python -B "<skills_dir>\biz-init\scripts\cli.py" template-diff frontend --target ../orders --ref master
 python -B "<skills_dir>\biz-init\scripts\cli.py" template-sync agent --target ../orders --from-commit <old_sha> --to <target_sha> --dry-run
 python -B "<skills_dir>\biz-init\scripts\cli.py" template-finalize agent --target ../orders --commit <target_sha>
 ```
@@ -21,7 +21,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-finalize agent --targe
 3. 用户级配置 `~/.project-initializer/sources.json`
 4. 内置默认 [skills/biz-init/assets/sources.json](../skills/biz-init/assets/sources.json)（默认 `source_mode: "git"`）
 
-相对 `local_path` 以定义它的配置文件所在目录为准。`new` 未显式传 `--source-mode` 时沿用合并后的 `source_mode`；`add`、`template-diff`、`template-sync` 默认沿用目标业务仓 `project-manifest.json` 记录的取源模式。
+相对 `local_path` 以定义它的配置文件所在目录为准（支持 `~` 展开）。`new`、`add`、`template-diff`、`template-sync` 未显式传 `--source-mode` 时统一沿用当前机器合并后的 `source_mode`，与 `cli.py sources` 展示一致。
 
 ```json
 {
@@ -40,12 +40,14 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-finalize agent --targe
 
 | 选项 | 用法 |
 | --- | --- |
-| `--base` | `java-react`、`python-react`、`java-service`、`python-service`、`none`。选择 `none` 至少需一项附加能力。 |
-| `--capabilities` | `agent algorithm mcp`，可空格或逗号分隔。只在 React 宿主同时选择 Agent 时接入聊天页面。 |
-| `--layout` | 默认 `monorepo`（组件统一置于 `services/<role>/` 下，仍兼容存量顶层 `<role>/` 项目）。单独的 Java 服务、Python 服务、Agent 或 MCP 可用 `flat`，平铺项目不支持追加。 |
-| `--name`、`--project-id`、`--version` | 显示名可为中文，自动从 ASCII 名称或目录推导小写连字符标识。默认版本 `0.1.0`。 |
-| `--public-path` | 仅适用于 Web，例如 `/tools/`。默认 `/`，聊天页面位于该路径下的 `chat/`。 |
-| `--port` | 可重复指定 `角色=端口`。前端 8001，Java 后端 8080，Python 后端 8000，Agent 15002，算法 18080，MCP 18082。 |
+| `--frontend` | `react-frontend` 或 `none`。可插拔前端基座，搭配 `agent` 时自动按模块契约接入 `/chat`。 |
+| `--backend` | `java-backend`、`python-backend`、`java-service`、`python-service` 或 `none`。 |
+| `--base` | 兼容快捷底座（`java-react`、`python-react`、`java-backend`、`python-backend`、`react-frontend`、`java-service`、`python-service`、`none`，与 `--frontend`/`--backend` 互斥）。 |
+| `--capabilities` | `agent algorithm mcp`，可空格或逗号分隔（传 `none` 表示无）。对话引导默认包含 `agent`。 |
+| `--layout` | 默认 `monorepo`（组件统一置于 `services/<role>/` 下，仍兼容存量顶层 `<role>/` 项目）。单一无前端服务（`java-backend`/`python-backend`/`java-service`/`python-service`/`agent`/`mcp`）可用 `flat`，平铺项目不支持追加。 |
+| `--name`、`--project-id`、`--version` | 显示名可为中文，新建项目的标识须以小写字母开头（`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`，对齐 `scripts/release.py`）。默认版本 `0.1.0`。 |
+| `--public-path` | 仅适用于含前端基座的组合，例如 `/tools/`。默认 `/`，聊天页面位于该路径下的 `chat/`。 |
+| `--port` | 可重复指定 `角色=端口`。默认连续端口：前端 `15010`、Java 后端 `15011`、Python 后端 `15012`、Java 服务 `15013`、Python 服务 `15014`、算法 `15015`、Agent `15016`、MCP `15017`。 |
 | `--no-commit` | 仍初始化 Git，跳过初始提交。缺少 Git 提交身份时也会保留文件并提示。 |
 | `--dry-run` | 预览装配计划 JSON，不拉取远端仓库、不写目标目录。 |
 | `--interactive` | 命令行简易交互补录缺失参数。日常推荐在 Coding Agent 中通过 `SKILL.md` 对话触发。 |
@@ -73,7 +75,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" template-finalize agent --targe
 
 | 选项 | 用法 |
 | --- | --- |
-| `role` | 必填，业务仓已安装的组件角色（暂不支持直接传入 `frontend`）。 |
+| `role` | 必填，业务仓已安装的组件角色（`frontend`、`backend`、`algorithm`、`agent`、`mcp`；旧版耦合 `java-react`/`python-react` 清单暂不支持）。 |
 | `--target` | 业务仓路径，默认当前目录。 |
 | `--ref` | 目标分支、tag 或 commit（默认取来源配置中的 `ref`）。 |
 | `--from-commit` | 旧基线 commit（仅在清单缺少 `source_commit` 时兜底使用）。 |

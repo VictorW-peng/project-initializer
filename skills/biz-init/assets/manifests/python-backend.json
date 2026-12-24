@@ -1,0 +1,60 @@
+{
+  "id": "python-backend",
+  "runtime": {"health_path": "/health/readiness"},
+  "docker": {"dockerfile": "Dockerfile", "container_port": 15012},
+  "source_repo": "app",
+  "source_subdir": "python-backend-template",
+  "exclude": ["tests-template", "docs/docs/template-initialization.md"],
+  "standards": ["python", "database", "auth-contract.md"],
+  "port_key": "SERVER__PORT",
+  "original_port": 15012,
+  "upgrade": {
+    "protected": [
+      "src/app/api/**",
+      "src/app/repositories/**",
+      "src/app/sql/**",
+      "docs/database/**",
+      "application.json",
+      "docs/STATUS.md",
+      "docs/docs/STATUS.md"
+    ],
+    "merge": [
+      "template.json",
+      "pyproject.toml",
+      "uv.lock",
+      "build.env",
+      ".env.local",
+      ".env.test",
+      ".env.production",
+      "src/app/core/config.py",
+      "src/app/observability/config.py",
+      "scripts/export_openapi.py",
+      "tests/conftest.py",
+      "tests/unit/test_config.py",
+      "tests/unit/test_observability_config.py",
+      "tests/smoke/test_app_bootstrap.py",
+      "tests/integration/test_readiness.py",
+      "tests/unit/test_http_metrics.py",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml",
+      ".gitignore",
+      "AGENTS.md",
+      "README.md",
+      "docs/README.md",
+      "docs/guide.md",
+      "docs/docs/README.md",
+      "docs/docs/development.md",
+      "docs/standards/database-compatibility-standard.md"
+    ],
+    "entry_globs": [
+      "service.sh",
+      "service.ps1",
+      "scripts/**",
+      "deploy/**",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml"
+    ]
+  }
+}

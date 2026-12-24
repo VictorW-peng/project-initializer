@@ -1,10 +1,13 @@
 {
   "id": "mcp",
   "runtime": {"health_path": "/health/readiness"},
+  "docker": {"dockerfile": "Dockerfile", "target": "runtime", "container_port": 18082},
   "source_repo": "mcp",
   "source_subdir": ".",
   "exclude": ["docs/adr", "docs/agents", "docs/initialization.md"],
   "standards": ["python", "templates/service-feature-design.md"],
+  "port_key": "SERVER_PORT",
+  "original_port": 18082,
   "upgrade": {
     "protected": [
       "src/app/modules/**",

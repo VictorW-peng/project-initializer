@@ -7,8 +7,8 @@ import sys
 
 from . import assembly, doctor, root_assets, template_diff
 from .common import read_json
-from .plan import BASES, CAPABILITIES, derive_id, project_plan
-from .source import configuration, describe_sources, resolve, resolved_sources
+from .plan import BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan
+from .source import describe_sources, resolve, resolved_sources
 
 
 def parser():
@@ -18,7 +18,9 @@ def parser():
     new.add_argument("target", nargs="?", metavar="target_dir")
     for key in ("name", "project-id", "version", "config", "public-path"):
         new.add_argument("--" + key)
-    new.add_argument("--base", choices=BASES)
+    new.add_argument("--frontend", choices=FRONTENDS, help="前端基座（默认交互为 react-frontend）")
+    new.add_argument("--backend", choices=BACKENDS, help="业务后端（默认交互为 java-backend）")
+    new.add_argument("--base", choices=BASES, help="兼容快捷底座选项（与 --frontend/--backend 互斥）")
     new.add_argument("--layout", choices=("flat", "monorepo"))
     new.add_argument("--capabilities", nargs="+", action="extend", metavar="CAP")
     new.add_argument("--no-commit", action="store_true", default=None)
@@ -37,12 +39,12 @@ def parser():
     src_cmd = sub.add_parser("sources", help="查看当前生效的模板来源与仓库地址（输出 JSON）")
     src_cmd.add_argument("--sources", type=Path)
     diff = sub.add_parser("template-diff", help="扫描模板变更、业务侧框架改动与影响面信号（输出 JSON）")
-    diff.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
+    diff.add_argument("role", help="组件角色，如 frontend、backend、agent、mcp、algorithm")
     diff.add_argument("--target", type=Path, default=Path.cwd())
     diff.add_argument("--ref", help="目标分支、tag 或 commit（默认取配置中的 ref）")
     diff.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
     sync = sub.add_parser("template-sync", help="同步无冲突框架文件或按模板权威对齐框架层（输出 JSON）")
-    sync.add_argument("role", help="组件角色，如 agent、mcp、backend、algorithm")
+    sync.add_argument("role", help="组件角色，如 frontend、backend、agent、mcp、algorithm")
     sync.add_argument("--target", type=Path, default=Path.cwd())
     sync.add_argument("--to", required=True, help="目标分支、tag 或 commit")
     sync.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
@@ -56,7 +58,7 @@ def parser():
         cmd.add_argument("--source-mode", choices=("local", "git"))
         cmd.add_argument("--sources", type=Path)
     fin = sub.add_parser("template-finalize", help="升级验证通过后原子更新项目清单与组件来源元数据（输出 JSON）")
-    fin.add_argument("role", help="组件角色，如 agent、mcp")
+    fin.add_argument("role", help="组件角色，如 frontend、backend、agent、mcp、algorithm")
     fin.add_argument("--target", type=Path, default=Path.cwd())
     fin.add_argument("--commit", required=True, help="已对齐的目标模板完整 40/64 位 commit SHA")
     fin.add_argument("--ref", help="可选：同步更新来源分支/tag 名称")
@@ -75,13 +77,16 @@ def parse_ports(items):
 
 
 def capabilities(values):
-    return [name for item in values for name in item.replace(",", " ").split()]
+    items = [name for item in values for name in item.replace(",", " ").split()]
+    if len(items) == 1 and items[0].lower() in ("none", "无"):
+        return []
+    return items
 
 
 def options(args):
     config = read_json(Path(args.config)) if args.config else {}
-    keys = {"name", "project_id", "base", "layout", "capabilities", "public_path", "version",
-            "source_mode", "sources", "target_dir", "ports", "no_commit"}
+    keys = {"name", "project_id", "base", "frontend", "backend", "layout", "capabilities",
+            "public_path", "version", "source_mode", "sources", "target_dir", "ports", "no_commit"}
     if unknown := config.keys() - keys:
         raise ValueError(f"未知配置项 {sorted(unknown)}")
     if args.sources is None and config.get("sources") is not None:
@@ -98,24 +103,36 @@ def options(args):
     if not isinstance(ports, dict):
         raise ValueError("ports 应为角色与整数端口的映射")
     ports.update(parse_ports(args.port))
-    interactive = args.interactive or (sys.stdin.isatty() and not args.config and
-                                       (not args.name or not args.target or not args.base))
+    has_selection = bool(config.get("base") or config.get("frontend") or config.get("backend") or config.get("capabilities"))
+    interactive = args.interactive or (
+        sys.stdin.isatty() and not args.config and (not args.name or not args.target or not has_selection)
+    )
     if interactive:
-        for key, prompt in (("target_dir", "目标目录"), ("name", "项目显示名"),
-                            ("base", "底座 (" + ", ".join(BASES) + ")")):
+        for key, prompt in (("target_dir", "目标目录"), ("name", "项目显示名")):
             if not config.get(key):
                 config[key] = input(prompt + " > ").strip()
+        if not config.get("base"):
+            if not config.get("frontend"):
+                config["frontend"] = input(
+                    f"前端基座 ({'/'.join(FRONTENDS)}，默认 react-frontend) > "
+                ).strip() or "react-frontend"
+            if not config.get("backend"):
+                config["backend"] = input(
+                    f"业务后端 ({'/'.join(BACKENDS)}，默认 java-backend) > "
+                ).strip() or "java-backend"
         if "capabilities" not in config:
-            config["capabilities"] = capabilities([input("附加能力 (agent algorithm mcp，逗号或空格分隔) > ")])
+            raw_caps = input("AI 与专项能力 (agent algorithm mcp，默认 agent，输入 none 表示无) > ").strip()
+            config["capabilities"] = ["agent"] if not raw_caps else capabilities([raw_caps])
         if "layout" not in config:
             config["layout"] = input("布局 (monorepo/flat，默认 monorepo) > ").strip() or "monorepo"
-    if not all(config.get(k) for k in ("target_dir", "name", "base")):
-        raise ValueError("需指定目标目录、--name 和 --base，可用 --interactive 启动向导")
+    has_selection = bool(config.get("base") or config.get("frontend") or config.get("backend") or config.get("capabilities"))
+    if not config.get("target_dir") or not config.get("name") or not has_selection:
+        raise ValueError("需指定目标目录、--name 及组件选择（--frontend/--backend/--capabilities 或 --base），可用 --interactive 启动向导")
     raw = Path(config.pop("target_dir")).expanduser().absolute()
     assembly.empty_target(raw)
     target = raw.resolve()
     if interactive and "project_id" not in config and not derive_id(config["name"], target):
-        config["project_id"] = input("项目标识 (ASCII kebab-case) > ").strip()
+        config["project_id"] = input("项目标识 (小写字母开头 ASCII kebab-case) > ").strip()
     mode, sources = resolved_sources(config.pop("sources", None))
     if "source_mode" not in config:
         config["source_mode"] = mode
@@ -149,9 +166,9 @@ def main(argv=None):
             return int(bool(report.errors))
         if args.command == "template-diff":
             root = args.target.resolve()
-            old = doctor.read_manifest(root)
-            configs = configuration(args.sources)
-            mode = args.source_mode or old["sources"]["mode"]
+            doctor.read_manifest(root)
+            default_mode, configs = resolved_sources(args.sources)
+            mode = args.source_mode or default_mode
             result = template_diff.diff_component(
                 root, args.role, args.ref, configs, mode, from_commit=args.from_commit,
             )
@@ -159,9 +176,9 @@ def main(argv=None):
             return 0
         if args.command == "template-sync":
             root = args.target.resolve()
-            old = doctor.read_manifest(root)
-            configs = configuration(args.sources)
-            mode = args.source_mode or old["sources"]["mode"]
+            doctor.read_manifest(root)
+            default_mode, configs = resolved_sources(args.sources)
+            mode = args.source_mode or default_mode
             result = template_diff.sync_component(
                 root, args.role, args.to, configs, mode,
                 from_commit=args.from_commit, dry_run=args.dry_run,
@@ -196,14 +213,15 @@ def main(argv=None):
                 raise ValueError("add 仅支持覆盖新增能力的端口")
             root = args.target.resolve()
             port = ports.get(args.capability)
-            configs = configuration(args.sources)
+            default_mode, configs = resolved_sources(args.sources)
+            mode = args.source_mode or default_mode
             if args.dry_run:
                 old = doctor.read_manifest(root)
                 plan = assembly.additional_plan(old, args.capability, port)
-                preview(root, plan, [args.capability], configs, args.source_mode or old["sources"]["mode"],
+                preview(root, plan, [args.capability], configs, mode,
                         old_standards=old["standards"], add=args.capability, commit=False)
             else:
-                assembly.add(root, args.capability, port, configs, args.source_mode)
+                assembly.add(root, args.capability, port, configs, mode)
         return 0
     except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)

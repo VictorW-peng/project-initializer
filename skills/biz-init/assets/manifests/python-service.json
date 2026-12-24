@@ -1,10 +1,49 @@
 {
   "id": "python-service",
   "runtime": {"health_path": "/health"},
+  "docker": {"dockerfile": "Dockerfile", "target": "http", "container_port": 15014},
   "source_repo": "app",
   "source_subdir": "python-service-template",
   "exclude": ["docs/initialization.md"],
   "standards": ["python", "templates/service-feature-design.md"],
   "port_key": "SERVICE_PORT",
-  "original_port": 18083
+  "original_port": 15014,
+  "upgrade": {
+    "protected": [
+      "src/service_app/modules/**",
+      "application.json",
+      "docs/STATUS.md",
+      "docs/feature-selection.md"
+    ],
+    "merge": [
+      "template.json",
+      "pyproject.toml",
+      "uv.lock",
+      "uv.toml",
+      ".env.local",
+      ".env.test",
+      ".env.production",
+      "src/service_app/application.py",
+      "src/service_app/config.py",
+      "scripts/package.py",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml",
+      ".gitignore",
+      "AGENTS.md",
+      "README.md",
+      "docs/README.md",
+      "docs/development.md",
+      "docs/operations.md"
+    ],
+    "entry_globs": [
+      "service.sh",
+      "service.ps1",
+      "scripts/**",
+      "deploy/**",
+      "Dockerfile",
+      ".dockerignore",
+      "compose.yaml"
+    ]
+  }
 }

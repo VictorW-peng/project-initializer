@@ -26,14 +26,19 @@ if ($PSBoundParameters.ContainsKey('Services')) {
 if ($Action -eq 'stop') { [array]::Reverse($selected) }
 
 function Test-JavaTools {
-    # The check-toolchain wrapper creates a control lock. Reuse its read-only check.
-    . .\windows\common.ps1
-    . .\windows\project.ps1
+    # Reuse native read-only Maven/JDK toolchain detection across unified and legacy layouts.
+    if (Test-Path -LiteralPath 'scripts/windows/common.ps1' -PathType Leaf) {
+        . .\scripts\windows\common.ps1
+        . .\scripts\windows\project.ps1
+    } else {
+        . .\windows\common.ps1
+        . .\windows\project.ps1
+    }
     if (Get-Command Get-MavenTools -CommandType Function -ErrorAction SilentlyContinue) {
         Get-MavenTools
         Write-Output '[OK] Java and Maven toolchain'
     } else {
-        Write-Output '[NOT CHECKED] Run windows/check-toolchain.ps1 to verify Java and Maven.'
+        Write-Output '[NOT CHECKED] Run native script to verify Java and Maven.'
     }
 }
 
@@ -72,8 +77,8 @@ function Test-Component($Item) {
         $files += '.env.example'
         Test-LocalSettings @('OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL') '.env.local'
     } else { $files += '.env.local' }
-    if ($role -eq 'backend' -and $Item.Template -like '*-react') {
-        if ($Item.Template -eq 'java-react') {
+    if ($role -eq 'backend' -and $Item.Template -in @('java-backend', 'python-backend', 'java-react', 'python-react')) {
+        if ($Item.Template -in @('java-backend', 'java-react')) {
             Test-LocalSettings @('DATABASE_URL', 'DATABASE_USERNAME', 'DATABASE_PASSWORD', 'TOKEN_SECRET') @('.env.local', '.env.local.local')
         } else { Test-LocalSettings 'DATABASE__URL' '.env.local' }
         Write-Output '[NOT CHECKED] Confirm database and external dependencies before starting.'
@@ -91,7 +96,7 @@ function Test-Component($Item) {
     } else {
         $files += 'pyproject.toml', 'uv.lock'
         $tools = @('uv.exe')
-        $venv = if ($entry) { '.venv' } else { '.venv-windows' }
+        $venv = if ($entry -and $Item.Template -in @('agent', 'mcp')) { '.venv' } else { '.venv-windows' }
         if ($Item.Template -eq 'python-service' -and $env:SERVICE_VENV) { $venv = $env:SERVICE_VENV }
         $receipt = Join-Path $venv 'Scripts/python.exe'
         if (-not (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -117,9 +122,9 @@ function Test-Component($Item) {
         }
         Write-Output '[NOT CHECKED] Tool versions and dependency consistency are validated by the native scripts.'
     } else {
-        if (Test-Path -LiteralPath 'windows/check-toolchain.ps1') {
+        if ((Test-Path -LiteralPath 'scripts/windows/project.ps1') -or (Test-Path -LiteralPath 'windows/check-toolchain.ps1')) {
             try { Test-JavaTools }
-            catch { throw 'Java toolchain check failed. Verify JAVA_HOME and run windows/check-toolchain.ps1.' }
+            catch { throw 'Java toolchain check failed. Verify JAVA_HOME and Maven 3.9.x installation.' }
         } else { Write-Output '[NOT CHECKED] Java toolchain versions' }
         Write-Output "[NOT CHECKED] Maven dependencies. For first use run .\scripts\install.ps1 -Services $role"
     }
@@ -191,7 +196,7 @@ foreach ($item in $selected) {
                         if ($LASTEXITCODE -ne 0) { throw 'Frontend lock synchronization failed.' }
                     }
                     if ($entry) {
-                        & ".\$entry" install
+                        if ($item.Template -eq 'python-service') { & ".\$entry" install http } else { & ".\$entry" install }
                     } else {
                         $options = @{}
                         if ($item.Template -eq 'python-service') { $options.Mode = 'http' }
