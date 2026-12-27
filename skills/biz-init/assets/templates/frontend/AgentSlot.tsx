@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { onChatReset } from './identity';
 
@@ -10,7 +10,7 @@ export default function AgentSlot() {
   const [active, setActive] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const [widget, setWidget] = useState(false);
-  useLayoutEffect(() => onChatReset(() => {
+  useEffect(() => onChatReset(() => {
     setActive(undefined);
     setWidget(false);
   }), []);

@@ -120,6 +120,14 @@ class AgentPlanTests(CommandCase):
             self.assertNotIn("business:example:query", module)
             self.assertNotIn("from './index'", module)
 
+    def test_suspense_keeps_identity_subscriptions(self):
+        # A hidden Suspense tree loses layout effects while its chat requests remain active.
+        for file, subscription in (("AgentProvider.tsx", "watchChat("), ("AgentSlot.tsx", "onChatReset(")):
+            with self.subTest(file=file):
+                source = read_text(resource("templates/frontend/" + file))
+                before = source[:source.index(subscription)]
+                self.assertGreater(before.rfind("useEffect("), before.rfind("useLayoutEffect("))
+
     @unittest.skipUnless(shutil.which("node"), "Node required for the in-memory TypeScript check")
     def test_identity_reset_and_manual_resume(self):
         node = ["node", "--input-type=module-typescript"]
@@ -139,7 +147,12 @@ invalidateChat({ type: 'login' });
 assert.equal(location.pathname, home + '/old');
 assert.equal(isPagePaused(), false);
 let resets = 0, checks = 0;
+const unmounted = watchChat(() => resets++);
+unmounted.dispose();
 const first = watchChat(() => resets++);
+assert.equal(unmounted.invalidate(), false);
+assert.equal(isPagePaused(), false);
+assert.equal(location.pathname, home + '/old');
 const denied = () => { if (first.invalidate()) checks++; };
 denied();
 invalidateChat({ type: 'invalidated' });
