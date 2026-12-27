@@ -660,7 +660,9 @@ class IntegrationTests(CommandCase):
         write_json(cfg, {"app": {"local_path": "app"}})
         docs = src / "standards"
         auth = docs / "auth-contract.md"
+        guide = src / "python-backend-template/docs/guide.md"
         write_text(auth, "[bridge](agent-access-v1.md)\n")
+        write_text(guide, "[bridge](../../standards/agent-access-v1.md)\n")
         write_text(docs / "agent-access-v1.md", "[samples](./agent-access-v1.json)\n")
         write_json(docs / "agent-access-v1.json", {"test": "public"})
         write_text(docs / "extra.md", "unrelated")
@@ -682,8 +684,15 @@ class IntegrationTests(CommandCase):
         self.assertIn("agent-access-v1.json", self.cli("new", dest, *new, ok=False))
         self.assertFalse(dest.exists())
         write_text(auth, "No linked contract\n")
+        # The guide still links to the now unselected standard.
+        broken = self.cli("new", dest, *new, ok=False)
+        self.assertIn("services/backend/docs/guide.md", broken)
+        self.assertIn("../../../standards/agent-access-v1.md", broken)
+        self.assertFalse(dest.exists())
+        write_text(guide, "No linked contract\n")
         self.cli("new", dest, *new)
         self.assertFalse((dest / "standards/agent-access-v1.md").exists())
+        self.assertFalse((dest / "standards/agent-access-v1.json").exists())
         self.cli("doctor", dest)
 
     def require_ui_baseline(self):
