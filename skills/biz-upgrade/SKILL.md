@@ -1,6 +1,6 @@
 ---
 name: biz-upgrade
-description: 评估上游平台模板升级对现有业务项目的影响面与回归成本，检查业务侧框架改动沉淀价值，并在用户确认后按模板权威对齐框架层（支持 frontend、backend、algorithm、agent、mcp 全部 7 套现代独立模板）。当用户提到评估模板升级、同步上游模板新能力、检查框架改动是否需沉淀或按升级决策单执行对齐验收时使用本 Skill。
+description: 评估上游平台模板升级对现有业务项目的影响面与回归成本，检查业务侧框架改动沉淀价值，并在用户确认后按模板权威对齐框架层（支持 frontend、backend、algorithm、agent 等角色）。当用户提到评估模板升级、同步上游模板新能力、检查框架改动是否需沉淀或按升级决策单执行对齐验收时使用本 Skill。
 ---
 
 # 上游模板升级与对齐（biz-upgrade）
@@ -22,7 +22,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
    | 序号 | 确认项 | 推荐默认 | 说明 |
    | --- | --- | --- | --- |
    | 1 | 目标业务仓 | 当前目录 `.` | 需包含 `project-manifest.json` |
-   | 2 | 升级组件角色 | `agent` | 项目已安装的角色（`frontend` / `backend` / `algorithm` / `agent` / `mcp`） |
+   | 2 | 升级组件角色 | 按需选择 | 项目已安装的角色（`frontend` / `backend` / `algorithm` / `agent`） |
    | 3 | 模板来源与目标版本 | `<当前方式/地址>`、默认分支 | 确认 `git`（附具体 Git 地址与分支/tag）或 `local`（附本地路径）；用户要改时由 Agent 写入临时 `--sources` 或经同意保存至 `~/.project-initializer/sources.json` |
    | 4 | 评估文档落点 | `docs/upgrades/<role>-<标识>/upgrade-plan.md` | 启用 SDD 的业务仓可改为 `.scratch/upgrade-<role>-<标识>/upgrade-plan.md` |
 
@@ -67,7 +67,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
    - 按 `warnings` 核对外层项目根 `scripts/`、`deploy/` 与初始化文档相对链接/端口说明；
    - 业务保护区（`app/business/**`、`tests/business/**`、`renderers/**` 等）绝不整体覆盖，仅按评估单对受影响接口做最小适配。
 5. **按阶段 1 回归验证清单逐项验收**：
-   - 依赖锁变更时按组件原生方式刷新/核对锁；
+   - 核对依赖声明与配对锁。含聊天入口时检查组件外组合资产和测试宿主依赖变化，保留业务注册与渲染器。错配时停止推进基线，不自动刷新锁。
    - 含新增数据库迁移时按上游规范在测试/副本库演练并记录结果；
    - 逐项执行回归清单中的核心业务回归、适用组件测试与前端构建/护栏；
    - 运行离线体检：`... doctor "<业务仓>" --json`，确保零 `ERROR`。

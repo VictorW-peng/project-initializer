@@ -5,7 +5,7 @@
 | Skill | 目录 | 职责 |
 | --- | --- | --- |
 | **`biz-init`** | [skills/biz-init/](skills/biz-init/) | 对话式新建业务项目（带选项介绍与序号表格，含共享确定性底座 `scripts/` 与 `assets/`） |
-| **`biz-add`** | [skills/biz-add/](skills/biz-add/) | 向已有 `monorepo` 单仓追加 `agent` / `algorithm` / `mcp` |
+| **`biz-add`** | [skills/biz-add/](skills/biz-add/) | 向已有 `monorepo` 单仓追加 `agent` 或 `algorithm` |
 | **`biz-upgrade`** | [skills/biz-upgrade/](skills/biz-upgrade/) | 通用上游模板升级（影响面评估与回归清单 → 暂不升/先沉淀/按模板对齐框架 → 独立分支验收） |
 | **`biz-doctor`** | [skills/biz-doctor/](skills/biz-doctor/) | 只读离线项目体检与排查 |
 
@@ -35,12 +35,16 @@ done
 
 ## 日常使用
 
-1. **新建项目（`/biz-init`）**：新建空工作目录并用 Coding Agent 打开，调用 `biz-init`，按带序号的三层模块化配置表确认前端基座（默认 `react-frontend`）、业务后端（默认 `java-backend`）、AI 与专项能力（默认含 `agent`）及顺延端口（`15010–15017`）即可完成初始化（默认 `monorepo` 布局下各组件统一置于 `services/` 目录，兼容存量顶层目录项目）。
-2. **追加能力（`/biz-add`）**：打开已有单仓业务项目，调用 `biz-add` 追加 `agent`、`algorithm` 或 `mcp`。
+1. **新建项目（`/biz-init`）**：新建空工作目录并用 Coding Agent 打开，调用 `biz-init`，按带序号的三层模块化配置表确认前端基座（默认 `react-frontend`）、业务后端（默认 `java-backend`）、AI 与专项能力（默认无附加能力）及顺延端口（`15010–15016`）即可完成初始化（默认 `monorepo` 布局下各组件统一置于 `services/` 目录，兼容存量顶层目录项目）。
+2. **追加能力（`/biz-add`）**：打开已有单仓业务项目，调用 `biz-add` 追加 `agent` 或 `algorithm`。
 3. **模板升级（`/biz-upgrade`）**：打开已有业务项目，调用 `biz-upgrade` 先输出含影响面、框架沉淀检查与回归清单的决策单到 `docs/upgrades/<role>-<标识>/upgrade-plan.md`（SDD 项目可指定 `.scratch/...`），再从「暂不升级 / 先沉淀再升级 / 按新版模板对齐升级」中选择出口。
 4. **离线体检（`/biz-doctor`）**：打开业务项目，调用 `biz-doctor` 执行离线静态检查。
 
+普通 `java-react` 与 `python-react` 只需 `app` 来源。所选后端负责登录、成员与授权，默认不装聊天模块。Python 应用须选用提供认证和 `--scope application` 的模板版本，见[本机配置和快照同步](docs/cli.md#python-react)。明确要创建智能体时选择 `agent`。业务页默认提供助手侧栏，需要独立页、内嵌、悬浮或仅 API 时使用 [`--agent-entry`](docs/cli.md#助手入口与运行绑定)。Agent 内置工具服务与外部工具消费由 Agent 管理。明确需要[轻量应用](docs/cli.md#轻量应用)时选择 React、无业务后端和 Agent，登录与助手由同一服务负责。单选 React 仍只生成前端。
+
 直接命令行调用方式见 [docs/cli.md](docs/cli.md)。
+
+网页登录默认使用本地账号。Java、Python 应用及轻量应用可在新建时明确选择 [`--login-mode xinjing`](docs/cli.md#按应用选用芯境)，首访默认待授权。上线前需为唯一会话服务配置验签并核实首管通道。
 
 ## 自定义模板来源（可选）
 
@@ -80,4 +84,6 @@ python -B -m unittest discover -s tests -v
 PYTHONPATH=skills/biz-init/scripts python3 -B -m unittest discover -s tests -v
 ```
 
-集成测试需要三套实际上游目录，缺少时会跳过对应测试。升级对比/同步测试完全离线，使用本机临时 Git 仓库。首版验证范围见[验收记录](.scratch/mvp/spec.md)。
+指定含应用和助手两套受审公开来源的配置文件 `PROJECT_INIT_PAIRED_SOURCES` 可验证轻量组合。验证可选登录时，用 `PROJECT_INIT_XINJING_SOURCES` 指定同时包含芯境接线的受审来源，运行 `python -B -m unittest discover -s tests -p test_xinjing.py`。用 `PROJECT_INIT_DEVELOPMENT_SOURCES` 指向同时提供两端 `development` 阶段、芯境和助手的公开来源，运行 `python -B -m unittest discover -s tests -p test_dev_compose.py` 检查构建上下文与编排，不调用 Docker。目录夹具不能含私有配置。
+
+集成测试按用例读取配置的本地 Git 源，只导出已提交内容。设置 `PROJECT_INIT_SOURCES` 可指定来源配置。只有 `app` 时仍执行 React + Java 导出与锁图比对，缺少 `agent` 时仅跳过依赖该来源的测试。升级对比/同步测试完全离线，使用本机临时 Git 仓库。Windows 下可将 `TEST_BASH` 指向本机 Git Bash 的 `bash.exe`，同时验证生成的 Bash 停止状态和 React 依赖检查。首版验证范围见[验收记录](.scratch/mvp/spec.md)。

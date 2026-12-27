@@ -1,24 +1,22 @@
-import { deploymentPaths } from '../../shared/config/deployment-paths';
-import { useAppRuntime } from '../../shared/hooks/use-app-runtime';
-import { businessToolRenderers, ChatPage, ChatProvider } from './index';
+import { useSyncExternalStore } from 'react';
+
+import AgentProvider from './AgentProvider';
+import { isPagePaused, onPageChange, pageHome, resumePage } from './identity';
+import { ChatPage } from './index';
 
 export default function AgentRoute() {
-  const runtime = useAppRuntime();
-  const paths = deploymentPaths(import.meta.env.BASE_URL);
-
-  function getAuthHeaders(): Record<string, string> {
-    const token = runtime.auth.getToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
+  const paused = useSyncExternalStore(onPageChange, isPagePaused);
+  if (paused) {
+    return (
+      <main>
+        <p role="status">登录状态需要重新确认，已关闭原对话。</p>
+        <button type="button" className="btn btn--primary" onClick={resumePage}>重新打开助手</button>
+      </main>
+    );
   }
-
   return (
-    <ChatProvider
-      baseUrl={paths.apiBaseUrl + '/agent'}
-      getAuthHeaders={getAuthHeaders}
-      credentials="same-origin"
-      renderers={businessToolRenderers}
-    >
-      <ChatPage home={paths.base + 'chat'} />
-    </ChatProvider>
+    <AgentProvider>
+      <ChatPage home={pageHome} />
+    </AgentProvider>
   );
 }

@@ -1,6 +1,6 @@
 ---
 name: biz-add
-description: 向已初始化的业务单仓（monorepo）增量追加扩展能力（Agent 智能体、独立 Python 算法服务、MCP 工具服务）。当用户在已有业务项目中想新增 Agent、算法服务或 MCP 服务时使用本 Skill。
+description: 向已初始化的业务单仓（monorepo）增量追加扩展能力（Agent 智能体、独立 Python 算法服务）。当用户在已有业务项目中想新增 Agent、算法服务时使用本 Skill。
 ---
 
 # 追加业务扩展能力（biz-add）
@@ -8,20 +8,20 @@ description: 向已初始化的业务单仓（monorepo）增量追加扩展能�
 调用同级 `biz-init` 提供的确定性脚本向现有 `monorepo` 业务仓追加能力（请确保 `biz-add` 与 `biz-init` 安装在同一 skills 目录下）：
 
 ```sh
-python -B "<skill_dir>/../biz-init/scripts/cli.py" add <agent|algorithm|mcp> --target "<业务仓>" ...
+python -B "<skill_dir>/../biz-init/scripts/cli.py" add <agent|algorithm> --target "<业务仓>" ...
 ```
 
 ## 执行流程
 
 1. **检查现状**：读取目标仓 `project-manifest.json`，确认不是 `flat` 布局且目标能力尚未安装；检查 `git status`，若有未提交改动提醒用户（追加操作默认不自动提交）。
 2. **介绍可选能力并用带序号表格确认**（若用户尚未明确指定）：
-   - `agent`：AI 智能体服务（搭配 React 前端基座时自动按模块契约接入 `/chat` 与代理，默认端口 `15016`）
+   - `agent`：AI 智能体服务（业务页默认侧栏，纯对话用独立页，按原型重复选择 `--agent-entry drawer|page|panel|widget` 或单独指定 `--agent-entry api`，默认端口 `15016`）
+   - 仅有 React 而无业务后端时，追加 Agent 会启用轻量应用。已有业务首屏应明确选择业务入口。遇到已定制的首页、代理或依赖冲突时保留原文件，报告具体路径。
    - `algorithm`：独立 Python 算法服务（封装算法为独立 HTTP 接口，默认端口 `15015`）
-   - `mcp`：MCP 工具服务（把业务查询/操作封装为智能体可调用的工具，默认端口 `15017`）
 
    | 序号 | 确认项 | 推荐默认 | 说明 |
    | --- | --- | --- | --- |
-   | 1 | 要追加的能力 | — | `agent` / `algorithm` / `mcp`（每次追加一项） |
+   | 1 | 要追加的能力 | — | `agent` / `algorithm`（每次追加一项） |
    | 2 | 服务端口（可选） | 默认顺延端口 | 需避开已有端口时指定，如 `agent=15026` |
    | 3 | 模板来源（可选） | 本机生效配置 | 需覆盖时说明 `--source-mode` 或 `--sources` |
 
@@ -33,7 +33,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" add <agent|algorithm|mcp> --t
      - 若提示受管脚本、部署配置或前端接线挂点存在业务修改冲突，立即停止并列出冲突路径，保留原文件。
 4. **收尾汇报**：
    - 列出变更文件数以及被保护未覆盖的团队文档（如 `AGENTS.md`、`README.md`、`docs/README.md`、`docs/STATUS.md`、`standards/README.md`），提示按需手动补充。
-   - 追加 `agent` 到 React 宿主时，提示运行前端安装脚本同步前端 `package-lock.json`。
+   - 聊天入口需取原宿主基线和匹配的组合锁。核对业务首屏、服务端身份绑定、模块与代理，定制冲突保留原件。仅 API 不装聊天依赖。禁止在追加或启动时刷新锁。
    - 调用 `... doctor "<业务仓>" --json` 二次核验，提醒用户审阅 diff 后提交。
 
 ## 红线

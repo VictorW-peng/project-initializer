@@ -5,7 +5,7 @@
 ## 第一次运行
 
 1. 复制 [.env.example](../.env.example) 为本地私有的 `.env.local`，填写 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。密钥仅保存在私有配置或运行环境中。
-2. 使用服务脚本安装依赖并启动本地环境。访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。
+2. {startup}
 
 ## 常见修改
 

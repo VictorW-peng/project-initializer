@@ -7,7 +7,7 @@ import sys
 
 from . import assembly, doctor, root_assets, template_diff
 from .common import read_json
-from .plan import BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan
+from .plan import AGENT_ENTRIES, BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan
 from .source import describe_sources, resolve, resolved_sources
 
 
@@ -21,6 +21,7 @@ def parser():
     new.add_argument("--frontend", choices=FRONTENDS, help="前端基座（默认交互为 react-frontend）")
     new.add_argument("--backend", choices=BACKENDS, help="业务后端（默认交互为 java-backend）")
     new.add_argument("--base", choices=BASES, help="兼容快捷底座选项（与 --frontend/--backend 互斥）")
+    new.add_argument("--login-mode", choices=("local", "xinjing"), help="应用登录方式（默认 local）")
     new.add_argument("--layout", choices=("flat", "monorepo"))
     new.add_argument("--capabilities", nargs="+", action="extend", metavar="CAP")
     new.add_argument("--no-commit", action="store_true", default=None)
@@ -29,6 +30,8 @@ def parser():
     add.add_argument("capability", choices=CAPABILITIES)
     add.add_argument("--target", type=Path, default=Path.cwd())
     for cmd in (new, add):
+        cmd.add_argument("--agent-entry", dest="agent_entries", action="append", choices=AGENT_ENTRIES,
+                         help="可重复选择入口，api 表示仅 API，与网页入口互斥")
         cmd.add_argument("--source-mode", choices=("local", "git"))
         cmd.add_argument("--sources", type=Path)
         cmd.add_argument("--dry-run", action="store_true")
@@ -39,12 +42,12 @@ def parser():
     src_cmd = sub.add_parser("sources", help="查看当前生效的模板来源与仓库地址（输出 JSON）")
     src_cmd.add_argument("--sources", type=Path)
     diff = sub.add_parser("template-diff", help="扫描模板变更、业务侧框架改动与影响面信号（输出 JSON）")
-    diff.add_argument("role", help="组件角色，如 frontend、backend、agent、mcp、algorithm")
+    diff.add_argument("role", help="组件角色，如 frontend、backend、agent、algorithm")
     diff.add_argument("--target", type=Path, default=Path.cwd())
     diff.add_argument("--ref", help="目标分支、tag 或 commit（默认取配置中的 ref）")
     diff.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
     sync = sub.add_parser("template-sync", help="同步无冲突框架文件或按模板权威对齐框架层（输出 JSON）")
-    sync.add_argument("role", help="组件角色，如 frontend、backend、agent、mcp、algorithm")
+    sync.add_argument("role", help="组件角色，如 frontend、backend、agent、algorithm")
     sync.add_argument("--target", type=Path, default=Path.cwd())
     sync.add_argument("--to", required=True, help="目标分支、tag 或 commit")
     sync.add_argument("--from-commit", help="旧基线 commit（清单缺失时兜底指定）")
@@ -58,7 +61,7 @@ def parser():
         cmd.add_argument("--source-mode", choices=("local", "git"))
         cmd.add_argument("--sources", type=Path)
     fin = sub.add_parser("template-finalize", help="升级验证通过后原子更新项目清单与组件来源元数据（输出 JSON）")
-    fin.add_argument("role", help="组件角色，如 frontend、backend、agent、mcp、algorithm")
+    fin.add_argument("role", help="组件角色，如 frontend、backend、agent、algorithm")
     fin.add_argument("--target", type=Path, default=Path.cwd())
     fin.add_argument("--commit", required=True, help="已对齐的目标模板完整 40/64 位 commit SHA")
     fin.add_argument("--ref", help="可选：同步更新来源分支/tag 名称")
@@ -86,7 +89,7 @@ def capabilities(values):
 def options(args):
     config = read_json(Path(args.config)) if args.config else {}
     keys = {"name", "project_id", "base", "frontend", "backend", "layout", "capabilities",
-            "public_path", "version", "source_mode", "sources", "target_dir", "ports", "no_commit"}
+            "public_path", "version", "source_mode", "sources", "target_dir", "ports", "no_commit", "agent_entries", "login_mode"}
     if unknown := config.keys() - keys:
         raise ValueError(f"未知配置项 {sorted(unknown)}")
     if args.sources is None and config.get("sources") is not None:
@@ -121,8 +124,14 @@ def options(args):
                     f"业务后端 ({'/'.join(BACKENDS)}，默认 java-backend) > "
                 ).strip() or "java-backend"
         if "capabilities" not in config:
-            raw_caps = input("AI 与专项能力 (agent algorithm mcp，默认 agent，输入 none 表示无) > ").strip()
-            config["capabilities"] = ["agent"] if not raw_caps else capabilities([raw_caps])
+            raw_caps = input("AI 与专项能力 (agent algorithm，默认无) > ").strip()
+            config["capabilities"] = capabilities([raw_caps])
+        if ("agent" in config["capabilities"] and "agent_entries" not in config
+                and (config.get("frontend") == "react-frontend" or config.get("base") in
+                     ("java-react", "python-react", "react-frontend"))):
+            entries = input("助手入口 (drawer page panel widget 或仅 api，无后端时启用轻量应用，留空默认纯对话，有应用后端默认侧栏) > ").strip()
+            if entries:
+                config["agent_entries"] = capabilities([entries])
         if "layout" not in config:
             config["layout"] = input("布局 (monorepo/flat，默认 monorepo) > ").strip() or "monorepo"
     has_selection = bool(config.get("base") or config.get("frontend") or config.get("backend") or config.get("capabilities"))
@@ -139,7 +148,11 @@ def options(args):
     no_commit = config.pop("no_commit", False)
     if not isinstance(no_commit, bool):
         raise ValueError("no_commit 应为布尔值")
-    return target, project_plan(target, **config), sources, no_commit, interactive
+    plan = project_plan(target, **config)
+    if interactive and "application" in plan["wiring"] and "login_mode" not in config:
+        config["login_mode"] = input("应用登录方式 (local/xinjing，默认 local) > ").strip() or "local"
+        plan = project_plan(target, **config)
+    return target, plan, sources, no_commit, interactive
 
 
 def preview(root, manifest, roles, configs, mode, *, old_standards=(), **flags):
@@ -217,11 +230,11 @@ def main(argv=None):
             mode = args.source_mode or default_mode
             if args.dry_run:
                 old = doctor.read_manifest(root)
-                plan = assembly.additional_plan(old, args.capability, port)
+                plan = assembly.additional_plan(old, args.capability, port, args.agent_entries)
                 preview(root, plan, [args.capability], configs, mode,
                         old_standards=old["standards"], add=args.capability, commit=False)
             else:
-                assembly.add(root, args.capability, port, configs, mode)
+                assembly.add(root, args.capability, port, configs, mode, args.agent_entries)
         return 0
     except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)

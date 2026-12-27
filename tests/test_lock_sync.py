@@ -1,146 +1,72 @@
-"""Exercise the generated Node helper with a local npm stub, never the network."""
-import json
-import os
+"""Verify paired metadata without npm, lock refreshes or application installation."""
+from copy import deepcopy
 from pathlib import Path
-import shutil
-import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-
-HELPER = Path(__file__).resolve().parents[1] / "skills/biz-init/assets/templates/scripts/sync-agent-lock.cjs"
-APP = Path(__file__).resolve().parents[2] / "app-project-templates"
-MOCK_NPM = r"""
-const fs = require('node:fs');
-const assert = require('node:assert/strict');
-fs.appendFileSync(process.env.CALLS, 'x');
-assert.ok(process.argv.includes('--package-lock-only'));
-assert.ok(process.argv.includes('--ignore-scripts'));
-assert.equal(process.env.NPM_CONFIG_REGISTRY, undefined);
-assert.equal(fs.readFileSync('.npmrc','utf8').trim(), 'registry=https://example.invalid/');
-const lock = JSON.parse(fs.readFileSync('package-lock.json'));
-const packages = lock.packages;
-packages[''].dependencies = JSON.parse(fs.readFileSync('package.json')).dependencies;
-packages['node_modules/react-markdown'] = { version: '10.1.0' };
-if (process.env.MODE === 'version') packages['node_modules/react-markdown'].version = '10.0.0';
-if (process.env.MODE === 'root') delete packages[''].dependencies.react;
-if (process.env.MODE === 'upgrade') packages['node_modules/react'].version = '20.0.0';
-if (process.env.MODE === 'redirect') packages['node_modules/react'].resolved = 'https://elsewhere.invalid/react';
-if (process.env.MODE === 'reorder') lock.packages = Object.fromEntries(Object.entries(packages).reverse());
-fs.writeFileSync('package-lock.json', JSON.stringify(lock));
-if (process.env.MODE === 'failure') process.exit(1);
-"""
+from project_init.common import write_json
+from project_init.frontend import CHAT_PACKAGES, chat_pair, named_pair
+from project_init.source import git, snapshot
+from template_sources import require_repo
 
 
-@unittest.skipUnless(shutil.which("node") and shutil.which("git"), "需要 Node.js 和 Git")
-class LockSyncTests(unittest.TestCase):
+class AgentLockTests(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name) / "业务 项目"
-        self.front = self.root / "services/frontend"
-        self.front.mkdir(parents=True)
-        self.calls = self.root / "calls"
-        self.lock = self.front / "package-lock.json"
-        self.package = self.front / "package.json"
-        self.manifest = self.root / "project-manifest.json"
-        self.manifest.write_text(json.dumps({"wiring": {"agent": True, "agent_lock": {
-            "dependency": "react-markdown", "version": "10.1.0"}}}), encoding="utf8")
-        self.package.write_text(json.dumps({"dependencies": {"react": "19.0.0", "react-markdown": "10.1.0"}}))
-        self.lock.write_text(json.dumps({"packages": {"": {"dependencies": {"react": "19.0.0"}},
-                                                      "node_modules/react": {"version": "19.0.0"}}}))
-        (self.front / ".npmrc").write_text("registry=https://example.invalid/\n")
-        (self.root / "mock.cjs").write_text(MOCK_NPM)
-        (self.root / "npm.cmd").write_text('@node "%~dp0mock.cjs" %*\n')
-        shim = self.root / "npm"
-        shim.write_text('#!/bin/sh\nexec node "$(dirname "$0")/mock.cjs" "$@"\n', newline="\n")
-        shim.chmod(0o755)
-        self.git("init", "-q")
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.sources = {key: Path(directory.name) / key for key in ("app", "agent")}
+        self.host = self.sources["app"] / "react-frontend-template"
+        self.combo = self.sources["app"] / "combinations/react-agent"
+        self.reference = self.sources["agent"] / "test-host/package.json"
+        base = dict(name="host", version="1.2.0", dependencies={"react": "19", "react-dom": "19"},
+                    devDependencies={"typescript": "6"}, scripts={"build": "keep"})
+        root = {k: v for k, v in base.items() if k != "scripts"}
+        self.lock = dict(name="host", version="1.2.0", packages={"": root})
+        write_json(self.host / "package.json", base)
+        write_json(self.host / "package-lock.json", self.lock)
+        self.package = deepcopy(base)
+        for group, names in CHAT_PACKAGES.items():
+            for name in names:
+                self.package[group][name] = root[group][name] = "^1.0"
+                self.lock["packages"]["node_modules/" + name] = {"version": "1.0.2"}
+        write_json(self.reference, self.package)
+        write_json(self.combo / "package.json", self.package)
+        write_json(self.combo / "package-lock.json", self.lock)
 
-    def git(self, *args):
-        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                        "-c", "commit.gpgSign=false", *args], cwd=self.root, check=True, capture_output=True,
-                       env=dict(os.environ))
+    def test_pair_only_renames_root(self):
+        plain, pair = chat_pair(self.sources)
+        self.assertNotIn("mermaid", plain[0]["dependencies"])
+        _, lock = named_pair(pair, {"id": "demo", "version": "2.0.0", "name": "Demo"})
+        for item in (self.lock, self.lock["packages"][""]):
+            item.update(name="demo-frontend", version="2.0.0")
+        self.assertEqual(self.lock, lock)
+        self.assertNotIn("react-markdown", self.package["dependencies"])
 
-    def commit_lock(self):
-        self.git("add", "services/frontend/package-lock.json")
-        self.git("commit", "-qm", "test: initial lock")
+    def test_mismatch_fails_closed(self):
+        for path, value, key in (
+            (self.reference, self.package, "dependencies"),
+            (self.reference, self.package, "devDependencies"),
+            (self.combo / "package-lock.json", self.lock, "name"),
+            (self.combo / "package.json", self.package, "scripts"),
+        ):
+            with self.subTest(path=path.name, key=key):
+                changed = deepcopy(value)
+                changed.pop(key)
+                write_json(path, changed)
+                with self.assertRaises(ValueError):
+                    chat_pair(self.sources)
+                write_json(path, value)
+        self.lock["packages"].pop("node_modules/mermaid")
+        write_json(self.combo / "package-lock.json", self.lock)
+        with self.assertRaisesRegex(ValueError, "mermaid"):
+            chat_pair(self.sources)
 
-    def sync(self, mode="ok", ok=True):
-        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   NPM_CONFIG_REGISTRY="https://unused.invalid/", NPM_CONFIG_OFFLINE="true",
-                   CALLS=str(self.calls), MODE=mode)
-        before = self.lock.read_bytes()
-        result = subprocess.run(["node", HELPER], cwd=self.front, env=env,
-                                capture_output=True, encoding="utf8", timeout=20)
-        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
-        if not ok:
-            self.assertEqual(self.lock.read_bytes(), before)
-        self.assertFalse(list(self.front.glob(".agent-lock-*")))
-        return result
-
-    def test_add_and_repeat_without_resolving_again(self):
-        self.commit_lock()
-        self.assertIn("提交", self.sync().stdout)
-        lock = json.loads(self.lock.read_bytes())
-        self.assertEqual(lock["packages"]["node_modules/react-markdown"]["version"], "10.1.0")
-        self.sync()
-        self.assertEqual(self.calls.read_text(), "x")
-
-    def test_new_without_initial_commit(self):
-        self.assertIn("首次提交", self.sync().stderr)
-        self.assertEqual(self.calls.read_text(), "x")
-
-    @unittest.skipUnless((APP / ".git").exists(), "需要同级 app-project-templates 仓库")
-    def test_real_web_locks_allow_reordering_but_keep_package_sources(self):
-        for file in (self.package, self.lock):
-            file.write_bytes(subprocess.check_output(
-                ["git", "show", f"HEAD:react-frontend-template/{file.name}"], cwd=APP, env=dict(os.environ)))
-        package = json.loads(self.package.read_bytes())
-        package["dependencies"]["react-markdown"] = "10.1.0"
-        self.package.write_text(json.dumps(package))
-        self.sync("redirect", ok=False)
-        self.sync("reorder")
-        self.assertIn("node_modules/react-markdown", json.loads(self.lock.read_bytes())["packages"])
-
-    def test_reject_unconfirmed_changes_before_npm(self):
-        self.commit_lock()
-        self.lock.write_bytes(self.lock.read_bytes() + b" ")
-        self.assertIn("未提交", self.sync(ok=False).stderr)
-        self.git("add", "services/frontend/package-lock.json")
-        self.assertIn("未提交", self.sync(ok=False).stderr)
-        self.assertFalse(self.calls.exists())
-
-    def test_legacy_top_level_frontend_manifest_resolution(self):
-        legacy_front = self.root / "frontend"
-        legacy_front.mkdir()
-        shutil.copyfile(self.package, legacy_front / "package.json")
-        shutil.copyfile(self.lock, legacy_front / "package-lock.json")
-        shutil.copyfile(self.front / ".npmrc", legacy_front / ".npmrc")
-        self.git("add", "frontend/package-lock.json")
-        self.git("commit", "-qm", "test: legacy lock")
-        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   NPM_CONFIG_REGISTRY="https://unused.invalid/", NPM_CONFIG_OFFLINE="true",
-                   CALLS=str(self.calls), MODE="ok")
-        result = subprocess.run(["node", HELPER], cwd=legacy_front, env=env,
-                                capture_output=True, encoding="utf8", timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lock = json.loads((legacy_front / "package-lock.json").read_bytes())
-        self.assertEqual(lock["packages"]["node_modules/react-markdown"]["version"], "10.1.0")
-
-    def test_unrelated_dependency_change_and_absent_marker(self):
-        self.commit_lock()
-        pkg = json.loads(self.package.read_bytes())
-        pkg["devDependencies"] = {"example": "1.0.0"}
-        self.package.write_text(json.dumps(pkg))
-        self.assertIn("其他依赖", self.sync(ok=False).stderr)
-        self.manifest.write_text('{"wiring":{"agent":true}}')
-        self.sync()
-        self.assertFalse(self.calls.exists())
-
-    def test_preserve_original_on_invalid_output_or_failure(self):
-        self.commit_lock()
-        for mode in ("version", "root", "upgrade", "failure"):
-            with self.subTest(mode=mode):
-                self.sync(mode, ok=False)
-        self.assertEqual(self.calls.read_text(), "xxxx")
+    def test_committed_host_pair_when_available(self):
+        app, agent = require_repo("app"), require_repo("agent")
+        if not git(app, "ls-tree", "--name-only", "HEAD", "--", "combinations/react-agent/package-lock.json"):
+            self.skipTest("app HEAD 尚未交付组合锁")
+        sources = {key: path / "head" for key, path in self.sources.items()}
+        snapshot(app, "HEAD", sources["app"], ["react-frontend-template/package.json",
+                 "react-frontend-template/package-lock.json", "combinations/react-agent"])
+        snapshot(agent, "HEAD", sources["agent"], ["test-host/package.json"])
+        chat_pair(sources)

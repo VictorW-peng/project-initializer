@@ -10,9 +10,10 @@ from unittest.mock import patch
 
 from project_init import assembly
 from project_init.cli import main
-from project_init.common import read_json, read_text, write_json
+from project_init.common import read_json, read_text, set_env, write_json, write_text
 from project_init.plan import MANIFEST, project_plan
-from project_init.source import configuration, git
+from project_init.source import configuration, git, snapshot
+from template_sources import require_repo
 
 
 class CommandCase(unittest.TestCase):
@@ -117,24 +118,31 @@ class CommandTests(CommandCase):
             self.cli("new", "--interactive", "--source-mode", "git")
         self.assertFalse(self.root.exists())
 
-    def test_interactive_defaults_include_frontend_backend_and_agent(self):
-        with patch("builtins.input", side_effect=[str(self.root), "example", "", "", "", "", "n"]):
+    def test_interactive_defaults_to_business_application(self):
+        with patch("builtins.input", side_effect=[str(self.root), "example", "", "", "", "", "", "n"]):
             out = self.cli("new", "--interactive", "--source-mode", "git")
         plan = json.loads(out)
-        self.assertEqual(set(plan["components"]), {"frontend", "backend", "agent"})
+        self.assertEqual(set(plan["components"]), {"frontend", "backend"})
         self.assertEqual(plan["components"]["frontend"]["template"], "react-frontend")
         self.assertEqual(plan["components"]["backend"]["template"], "java-backend")
-        self.assertEqual(plan["components"]["agent"]["ports"]["http"], 15016)
+        self.assertFalse(plan["wiring"]["agent"])
+        self.assertEqual(list(plan["sources"]["repos"]), ["app"])
+        cfg = self.work / "default.json"
+        write_json(cfg, {"name": "example", "frontend": "react-frontend", "backend": "java-backend"})
+        for args in (("--config", cfg), ("--name", "example", "--base", "java-react"),
+                     ("--name", "example", "--frontend", "react-frontend", "--backend", "java-backend")):
+            result = json.loads(self.cli("new", self.root, *args, "--source-mode", "git", "--dry-run"))
+            self.assertEqual(result, plan)
         self.assertFalse(self.root.exists())
 
     def test_capabilities_whitespace_and_null_sources(self):
         config = self.work / "config.json"
         write_json(config, dict(name="sample", base="none", sources=None, source_mode="git"))
-        out = self.cli("new", self.root, "--config", config, "--capabilities", " agent, mcp, ", "--dry-run")
-        self.assertEqual(set(json.loads(out)["components"]), {"agent", "mcp"})
-        with patch("builtins.input", side_effect=["agent, mcp", ""]):
+        out = self.cli("new", self.root, "--config", config, "--capabilities", " agent, algorithm, ", "--dry-run")
+        self.assertEqual(set(json.loads(out)["components"]), {"agent", "algorithm"})
+        with patch("builtins.input", side_effect=["agent, algorithm", ""]):
             out = self.cli("new", self.root, "--config", config, "--interactive", "--dry-run")
-        self.assertEqual(set(json.loads(out)["components"]), {"agent", "mcp"})
+        self.assertEqual(set(json.loads(out)["components"]), {"agent", "algorithm"})
 
     def test_sources_override_priority_and_relative_paths(self):
         defaults = self.work / "default-sources.json"
@@ -145,11 +153,10 @@ class CommandTests(CommandCase):
             "source_mode": "git",
             "app": {"url": "https://example.invalid/app.git", "ref": "main", "local_path": "d-app"},
             "agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": "d-agent"},
-            "mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": "d-mcp"},
         })
         write_json(user, {"source_mode": "local", "app": {"local_path": "u-app"}, "agent": {"ref": "user-ref"}})
         write_json(env_file, {"agent": {"local_path": "e-agent", "ref": "env-ref"}})
-        write_json(cli_file, {"repos": {"mcp": {"local_path": "c-mcp"}}})
+        write_json(cli_file, {"repos": {"agent": {"local_path": "c-agent"}}})
         with patch("project_init.source.DEFAULT_SOURCES", defaults), \
                 patch("project_init.source.USER_SOURCES", user), \
                 patch.dict(os.environ, {"PROJECT_INIT_SOURCES": str(env_file)}):
@@ -160,7 +167,7 @@ class CommandTests(CommandCase):
             self.assertEqual(merged["agent"]["local_path"], env_file.parent / "e-agent")
             self.assertEqual(merged["agent"]["ref"], "env-ref")
             repos = configuration(cli_file)
-            self.assertEqual(repos["mcp"]["local_path"], cli_file.parent / "c-mcp")
+            self.assertEqual(repos["agent"]["local_path"], cli_file.parent / "c-agent")
             self.assertEqual(repos["app"]["local_path"], user.parent / "u-app")
             (env_file.parent / "e-agent" / "backend").mkdir(parents=True)
             out = self.cli("new", self.root, "--name", "demo", "--base", "none",
@@ -198,60 +205,64 @@ class CommandTests(CommandCase):
 
     def test_sources_local_path_expands_tilde(self):
         override = self.work / "tilde-sources.json"
-        write_json(override, {"mcp": {"local_path": "~/custom-mcp-template"}})
+        write_json(override, {"agent": {"local_path": "~/custom-agent-template"}})
         info = json.loads(self.cli("sources", "--sources", override))
-        self.assertEqual(Path(info["repos"]["mcp"]["local_path"]), (Path.home() / "custom-mcp-template").resolve())
+        self.assertEqual(Path(info["repos"]["agent"]["local_path"]), (Path.home() / "custom-agent-template").resolve())
 
-    def test_add_mcp_standards_only_allows_advanced_app_commit(self):
-        app_repo = self.work / "app-repo"
-        mcp_repo = self.work / "mcp-repo"
-        for repo in (app_repo, mcp_repo):
-            repo.mkdir()
-            git(repo, "init", "-q", "-b", "main")
-        env = {
-            "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
-        }
-        (app_repo / "standards/java").mkdir(parents=True)
-        (app_repo / "standards/python").mkdir(parents=True)
-        (app_repo / "standards/templates").mkdir(parents=True)
-        (app_repo / "standards/java/a.md").write_text("# java\n", encoding="utf-8")
-        (app_repo / "standards/python/p.md").write_text("# python\n", encoding="utf-8")
-        (app_repo / "standards/templates/service-feature-design.md").write_text("# design\n", encoding="utf-8")
-        with patch.dict(os.environ, env):
-            git(app_repo, "add", "-A")
-            git(app_repo, "commit", "-q", "-m", "v1")
-            app_v1 = git(app_repo, "rev-parse", "HEAD")
-            (app_repo / "standards/python/p.md").write_text("# python v2\n", encoding="utf-8")
-            git(app_repo, "add", "-A")
-            git(app_repo, "commit", "-q", "-m", "v2")
-            (mcp_repo / "backend").mkdir()
-            (mcp_repo / "backend/template.json").write_text('{"name":"mcp-service-template","version":"0.2.0"}\n', encoding="utf-8")
-            git(mcp_repo, "add", "-A")
-            git(mcp_repo, "commit", "-q", "-m", "mcp v1")
-            mcp_v1 = git(mcp_repo, "rev-parse", "HEAD")
+    def test_agent_lock_never_ignores_dependency_drift(self):
+        from project_init.frontend import read_package
+        identity = {"name": "fixture", "version": "1.0.0"}
+        package = dict(identity, dependencies={"react-markdown": "10.1.0"}, devDependencies={"ts": "6"})
+        write_json(self.root / "package.json", package)
+        root = dict(identity, devDependencies={"ts": "6"})
+        lock = dict(identity, packages={"": root})
+        write_json(self.root / "package-lock.json", lock)
+        with self.assertRaisesRegex(ValueError, "dependencies"):
+            read_package(self.root)
+        root["dependencies"] = package["dependencies"]
+        for key, bad in (("devDependencies", {}), ("dependencies", {"react-markdown": "10.0.0"}),
+                         ("peerDependencies", {"x": "1"}), ("optionalDependencies", {"y": "1"})):
+            with self.subTest(group=key):
+                lock["packages"][""] = {**root, key: bad}
+                write_json(self.root / "package-lock.json", lock)
+                with self.assertRaisesRegex(ValueError, key):
+                    read_package(self.root)
 
-        old = project_plan(self.root, "demo", "java-react", source_mode="local")
-        old["sources"]["repos"] = {
-            "app": {"mode": "local", "ref": "main", "url": "https://example.invalid/app.git", "commit": app_v1},
-        }
-        for role in ("frontend", "backend"):
-            old["components"][role]["source_commit"] = app_v1
-        manifest = assembly.additional_plan(old, "mcp", None)
-        configs = {
-            "app": {"url": "https://example.invalid/app.git", "ref": "main", "local_path": app_repo},
-            "mcp": {"url": "https://example.invalid/mcp.git", "ref": "main", "local_path": mcp_repo},
-        }
-        from project_init.source import resolve
-        resolved = resolve(manifest, ["mcp"], configs, self.work / "stage", "local", old_standards=old["standards"])
-        self.assertEqual(manifest["sources"]["repos"]["app"]["commit"], app_v1)
-        self.assertEqual(manifest["components"]["mcp"]["source_commit"], mcp_v1)
-        self.assertTrue((resolved["app"] / "standards/python/p.md").is_file())
+    def test_retired_role_rejected_before_source_resolution(self):
+        m = project_plan(self.root, "demo", "java-react")
+        m["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": None}
+        path = self.root / MANIFEST
+        write_json(path, m)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main(["add", "mcp", "--target", str(self.root)])
+        for operation, flags in (("template-diff", []), ("template-sync", ["--to", "main", "--dry-run"]),
+                                 ("template-finalize", ["--commit", "1" * 40, "--dry-run"])):
+            self.assertIn("未安装组件", self.cli(operation, "mcp", "--target", self.root, *flags, ok=False))
+        self.assertEqual(read_json(path), m)
+        m["components"]["mcp"] = dict(m["components"]["backend"])
+        write_json(path, m)
+        self.assertIn("项目清单非法", self.cli("doctor", self.root, ok=False))
+
+    def test_removed_service_and_missing_app(self):
+        new = ("new", self.root, "--name", "demo", "--base", "java-react", "--dry-run")
+        for args in (("--capabilities", "mcp"), ("--port", "mcp=15017")):
+            self.cli(*new, "--source-mode", "git", *args, ok=False)
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"mcp": {"local_path": "missing"}})
+        self.cli("sources", "--sources", cfg, ok=False)
+        write_json(cfg, {"app": {"local_path": "missing"}})
+        self.assertIn("app", self.cli(*new, "--source-mode", "local", "--sources", cfg, ok=False))
+        info = json.loads(self.cli("sources"))
+        self.assertEqual(set(info["repos"]), {"app", "agent"})
+        self.assertFalse(self.root.exists())
 
 
-@unittest.skipUnless(all(c["local_path"].is_dir() for c in configuration(None).values()), "需要三个本地模板源")
 class IntegrationTests(CommandCase):
     def create(self, base, *caps, flat=False, path=None, commit=False, overrides=()):
+        if base != "none" or "algorithm" in caps:
+            require_repo("app")
+        if "agent" in caps:
+            require_repo("agent")
         args = ["new", self.root, "--base", base, "--name", "示例", "--project-id", "demo"]
         if not commit:
             args.append("--no-commit")
@@ -269,8 +280,7 @@ class IntegrationTests(CommandCase):
         self.assertEqual(manifest["initializer"], {"created_version": "0.2.0", "current_version": "0.2.0"})
         self.assertIn("check.ps1", output)
         self.assertIn("$setup-matt-pocock-skills", output)
-        for path in (".scratch", "docs/agents", "GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "CONTEXT.md",
-                     "services/mcp/docs/agents", "services/mcp/docs/adr", "services/mcp/docs/initialization.md"):
+        for path in (".scratch", "docs/agents", "GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "CONTEXT.md"):
             self.assertFalse((self.root / path).exists(), path)
         for doc in self.root.rglob("AGENTS.md"):
             self.assertNotRegex(read_text(doc), r"## Agent skills|docs/agents/|\.scratch/<", str(doc))
@@ -278,33 +288,236 @@ class IntegrationTests(CommandCase):
         self.assertNotIn("\\", read_text(self.root / MANIFEST))
         return output
 
+    def test_java_react_app_only(self):
+        repo = require_repo("app")
+        config = self.work / "app-only.json"
+        write_json(config, {"app": {"local_path": str(repo)}, "agent": {"local_path": "absent"}})
+        self.create("java-react", overrides=("--sources", config))
+        m = read_json(self.root / MANIFEST)
+        self.assertEqual(set(m["components"]), {"frontend", "backend"})
+        self.assertEqual(list(m["sources"]["repos"]), ["app"])
+        for rel in ("deploy/compose.yaml", "deploy/compose.dev.yaml", "scripts/dev.sh",
+                    "scripts/dev.ps1", "README.md", "docs/STATUS.md"):
+            self.assertNotRegex(read_text(self.root / rel), r"(?i)\bmcp\b|15017|AGENT_PROXY_TARGET|/chat/")
+        self.assertEqual(m["sources"]["repos"]["app"]["commit"], git(repo, "rev-parse", "HEAD"))
+        self.assertEqual(m["wiring"], {"agent": False, "application": {
+            "session_owner": "backend", "entry": "business", "api_target": "backend"}})
+        self.assertNotIn(str(repo), read_text(self.root / MANIFEST))
+        self.assertFalse((self.root / "scripts/sync-agent-lock.cjs").exists())
+        self.assertTrue((self.root / "services/backend/docs/database/README.md").is_file())
+        self.assertIn('AUTH_COOKIE_PATH: "/api"', read_text(self.root / "deploy/compose.yaml"))
+        self.assertTrue((self.root / "standards/auth-contract.md").is_file())
+        front = self.root / "services/frontend"
+        for name in ("src/app/modules/registry.ts", "deploy/nginx/site.conf.template", "vite.config.ts"):
+            self.assertEqual((front / name).read_bytes(),
+                             git(repo, "show", "HEAD:react-frontend-template/" + name, binary=True))
+        for name in ("package.json", "package-lock.json"):
+            expected = json.loads(git(repo, "show", "HEAD:react-frontend-template/" + name))
+            identity = dict(name="demo-frontend", version="0.1.0")
+            expected.update(identity)
+            if name == "package.json":
+                expected["description"] = "示例"
+            else:
+                expected["packages"][""].update(identity)
+            self.assertEqual(read_json(front / name), expected)
+
+        # Simulate a team-owned directory that must never be overwritten by add.
+        conflict = self.root / "services/algorithm/owned.txt"
+        conflict.parent.mkdir()
+        conflict.write_text("keep")
+        out = self.cli("add", "algorithm", "--target", self.root, "--sources", config, "--source-mode", "local", ok=False)
+        self.assertIn("组件目录已存在", out)
+        self.assertEqual(conflict.read_text(), "keep")
+        self.assertEqual(read_json(self.root / MANIFEST), m)
+
+    def test_check_local_routing_and_lock(self):
+        self.create("java-react", path="/tools/", overrides=("--port", "frontend=15210", "--port", "backend=15211"))
+        front = self.root / "services/frontend"
+        for name in ("deploy/compose.dev.yaml", "deploy/compose.yaml"):
+            compose = read_text(self.root / name)
+            self.assertIn('AUTH_COOKIE_PATH: "/tools/api"', compose)
+            self.assertIn('127.0.0.1:15210:15010', compose)
+            self.assertIn('127.0.0.1:15211:15011', compose)
+            self.assertIn('API_PROXY_TARGET: "http://backend:15011"', compose)
+        self.assertIn('AUTH_WEB_ORIGINS: "${AUTH_WEB_ORIGINS}"', read_text(self.root / "deploy/compose.yaml"))
+        lock = front / "package-lock.json"
+        data = read_json(lock)
+        for key in ("name", "version", "dependencies", "devDependencies"):
+            with self.subTest(key=key):
+                broken = read_json(lock)
+                broken["packages"][""][key] = {} if key.endswith("ependencies") else "bad"
+                write_json(lock, broken)
+                self.assertIn("package-lock.json", self.cli("doctor", self.root, ok=False))
+                self.assertEqual(read_json(lock), broken)
+                write_json(lock, data)
+        for name, old, bad in (
+            ("vite.config.ts", "target: apiProxyTarget,", "target: agentProxyTarget,"),
+            ("vite.config.ts", "values.API_PROXY_TARGET", "values.AGENT_PROXY_TARGET"),
+            ("vite.config.ts", "rewrite: (url) => rewriteApiPath(url, paths.base),", ""),
+            ("vite.config.ts", "", "\nproxy[`${paths.base}mcp/`] = { target: 'http://bad' };\n"),
+            ("vite.config.ts", "", "\nproxy[paths.base + 'mcp'] = { target: 'http://bad' };\n"),
+            ("deploy/nginx/site.conf.template", "${API_PROXY_TARGET}/api;", "http://bad/api;"),
+            ("deploy/nginx/site.conf.template", "${API_PROXY_TARGET}/api/;", "${API_PROXY_TARGET}/;"),
+            ("deploy/nginx/site.conf.template", "location ^~ ${BASE}api/", "location ^~ /api/"),
+            ("deploy/nginx/site.conf.template", "location = ${BASE}api ", "location = $BASEapi "),
+            ("../backend/.env.local", "localhost:15210", "localhost:15010"),
+            ("../backend/.env.test", "127.0.0.1:15210", "127.0.0.1:15211"),
+            ("vite.config.ts", "", "\nconst extra = { proxy: { '/mcp': 'http://bad' } };\n"),
+            ("vite.config.ts", "", "\nproxy['/mcp'] = { target: 'http://bad' };\n"),
+            ("deploy/nginx/site.conf.template", "", "\nlocation ^~ ${BASE}mcp/ { proxy_pass http://bad; }\n"),
+            ("src/app/modules/registry.ts", "", "\nimport agent from '../../modules/agent/manifest';\n"),
+            (".env.test", "", "\nAGENT_PROXY_TARGET=http://bad\n"),
+            (".env.production", "127.0.0.1:15211", "127.0.0.1:15210"),
+            ("../../deploy/compose.dev.yaml", "backend:15011", "backend:15211"),
+            ("../../deploy/compose.yaml", "backend:15011", "backend:15010"),
+        ):
+            with self.subTest(name=name, anchor=old or bad):
+                path = front / name
+                original = read_text(path)
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, bad) if old else original + bad, encoding="utf-8")
+                try:
+                    self.assertIn(path.name, self.cli("doctor", self.root, ok=False))
+                finally:
+                    path.write_text(original, encoding="utf-8")
+        with (front / "vite.config.ts").open("a", encoding="utf8") as stream:
+            stream.write("\n// proxy['/mcp'] = { target: 'http://disabled' };\n")
+        self.cli("doctor", self.root)
+
+    def test_missing_runtime_config_prevents_delivery_and_fails_doctor(self):
+        src = self.work / "app"
+        snapshot(require_repo("app"), "HEAD", src, ["react-frontend-template", "standards"])
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"app": {"local_path": "app"}})
+        new = ("--name", "Example", "--base", "react-frontend", "--sources", cfg, "--source-mode", "local", "--no-commit")
+        self.cli("new", self.root, *new)
+        for env in ("local", "test", "production"):
+            rel = f"runtime-config/runtime-config.{env}.json"
+            for stage, base in (("new", src / "react-frontend-template"), ("doctor", self.root / "services/frontend")):
+                with self.subTest(env=env, stage=stage):
+                    path = base / rel
+                    original = path.read_bytes()
+                    path.unlink()
+                    try:
+                        if stage == "new":
+                            target = self.work / env
+                            out = self.cli("new", target, *new, ok=False)
+                            self.assertFalse(target.exists())
+                        else:
+                            out = self.cli("doctor", self.root, ok=False)
+                        self.assertIn(path.name, out)
+                    finally:
+                        path.write_bytes(original)
+
+    def test_default_http_origin_and_invalid_template_routes(self):
+        self.create("java-react", path="/tools/", overrides=("--port", "frontend=80"))
+        for env in ("local", "test"):
+            lines = read_text(self.root / "services/backend" / f".env.{env}").splitlines()
+            self.assertIn("AUTH_WEB_ORIGINS=http://127.0.0.1,http://localhost", lines)
+        runtime = read_json(self.root / "services/frontend/runtime-config/runtime-config.local.json")
+        origins = runtime["platform"]["postMessageOriginAllowlist"]
+        self.assertIn("http://localhost", origins)
+        self.assertIn("http://127.0.0.1", origins)
+        self.assertIn("http://127.0.0.1:18081", origins)
+        self.cli("doctor", self.root)
+        src = self.work / "app"
+        snapshot(require_repo("app"), "HEAD", src, ["react-frontend-template", "java-backend-template", "standards"])
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"app": {"local_path": "app"}})
+        front = src / "react-frontend-template"
+        for path, old, bad in (
+            (front / "vite.config.ts", "rewriteApiPath(url, paths.base)", "url"),
+            (front / "deploy/nginx/site.conf.template", "${API_PROXY_TARGET}/api/;", "http://bad/api/;"),
+        ):
+            path.write_text(read_text(path).replace(old, bad), encoding="utf-8")
+        target = self.work / "rejected"
+        out = self.cli("new", target, "--name", "Demo", "--base", "java-react", "--source-mode", "local",
+                       "--sources", cfg, "--no-commit", ok=False)
+        self.assertFalse(target.exists())
+        self.assertIn("vite.config.ts", out)
+        self.assertIn("site.conf.template", out)
+
+    def test_isolated_public_files_and_auth_settings(self):
+        src = self.work / "app"
+        snapshot(require_repo("app"), "HEAD", src, ["react-frontend-template", "java-backend-template", "standards"])
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"app": {"local_path": "app"}})
+        back = src / "java-backend-template"
+        for env in ("local", "test", "production"):
+            path = back / (".env." + env)
+            lines = [v for v in read_text(path).splitlines() if not v.startswith(("AUTH_WEB_ORIGINS=", "AUTH_COOKIE_PATH="))]
+            origins = "" if env == "production" else "http://127.0.0.1:15010,http://localhost:15010"
+            path.write_text("\n".join([*lines, f"AUTH_WEB_ORIGINS={origins}", "AUTH_COOKIE_PATH=/api", ""]), encoding="utf8")
+        forbidden = (".env", ".env.local.local", "docs/.scratch/note.md", "app-core/secret.key", "target/file")
+        for name in forbidden:
+            (back / name).parent.mkdir(parents=True, exist_ok=True)
+            (back / name).write_text("private-fixture")
+        self.create("java-react", path="/tools/", overrides=("--sources", cfg, "--port", "frontend=15210"))
+        dest = self.root / "services/backend"
+        for name in forbidden:
+            self.assertFalse((dest / name).exists())
+        for env in ("local", "test", "production"):
+            lines = read_text(dest / (".env." + env)).splitlines()
+            self.assertIn("AUTH_COOKIE_PATH=/tools/api", lines)
+            expected = "" if env == "production" else "http://127.0.0.1:15210,http://localhost:15210"
+            self.assertIn("AUTH_WEB_ORIGINS=" + expected, lines)
+
+    def test_reject_bad_source_lock_before_identity_rewrite(self):
+        src = self.work / "app"
+        # A minimal malformed source must fail before any later template rewrites.
+        package = {"name": "sample", "version": "1.0.0", "dependencies": {"react": "19.0.0"}}
+        write_json(src / "react-frontend-template/package.json", package)
+        write_json(src / "react-frontend-template/package-lock.json",
+                   {"name": "sample", "version": "1.0.0", "packages": {"": package}})
+        (src / "standards").mkdir()
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"app": {"local_path": "app"}})
+        lock = src / "react-frontend-template/package-lock.json"
+        original = lock.read_bytes()
+        for level, key in (("root", "name"), ("top", "version"), ("root", "dependencies"), ("missing", "")):
+            with self.subTest(level=level, key=key):
+                data = json.loads(original)
+                if level == "missing":
+                    lock.unlink()
+                else:
+                    node = data if level == "top" else data["packages"][""]
+                    node[key] = {} if key == "dependencies" else "wrong"
+                    write_json(lock, data)
+                self.root = self.work / (level + key)
+                out = self.cli("new", self.root, "--name", "demo", "--base", "react-frontend",
+                               "--source-mode", "local", "--sources", cfg, "--no-commit", ok=False)
+                self.assertIn("package-lock.json", out)
+                self.assertFalse(self.root.exists())
+                if level != "missing":
+                    self.assertEqual(read_json(lock), data)
+                lock.write_bytes(original)
+
+    def test_agent_services(self):
+        require_repo("agent")
+        self.check_service("none", ["agent"])
+
     def test_services(self):
-        for base, caps in [("python-service", []), ("java-service", []),
-                           ("java-backend", []), ("python-backend", []),
-                           ("none", ["agent"]), ("none", ["mcp"])]:
-            for flat in (False, True):
-                with self.subTest(base=base, caps=caps, flat=flat):
-                    self.root = self.work / f"{base}-{''.join(caps)}-{flat}"
-                    self.create(base, *caps, flat=flat)
-                    self.assertTrue((self.root / ('.' if flat else 'services/' + (caps or ['backend'])[0]) / 'tests').is_dir())
-                    if caps == ["agent"]:
-                        service = self.root if flat else self.root / "services/agent"
-                        guide = read_text(service / "docs/business-agent.md")
-                        self.assertIn("app/business/agent.py", guide)
-                        self.assertNotIn("renderers/", guide)
-                        app = read_json(service / "application.json")
-                        self.assertNotIn("baseline", app)
-                        private = service / ".env.local"
-                        private.write_text("MODEL_NAME=local\n")
-                        self.cli("doctor", self.root)
-                        git(self.root, "add", "-f", str(private))
-                        self.cli("doctor", self.root, ok=False)
-                    if caps == ["mcp"]:
-                        service = self.root if flat else self.root / "services/mcp"
-                        env = service / ".env.local"
-                        self.assertIn("APP_SERVICE_VERSION=0.2.0", read_text(env))
-                        env.write_text("APP_SERVICE_VERSION=wrong\n")
-                        self.cli("doctor", self.root, ok=False)
+        for base in ("python-service", "java-service", "java-backend", "python-backend"):
+            self.check_service(base, [])
+
+    def check_service(self, base, caps):
+        for flat in (False, True):
+            with self.subTest(base=base, caps=caps, flat=flat):
+                self.root = self.work / f"{base}-{''.join(caps)}-{flat}"
+                self.create(base, *caps, flat=flat)
+                self.assertTrue((self.root / ('.' if flat else 'services/' + (caps or ['backend'])[0]) / 'tests').is_dir())
+                if caps == ["agent"]:
+                    service = self.root if flat else self.root / "services/agent"
+                    guide = read_text(service / "docs/business-agent.md")
+                    self.assertIn("app/business/agent.py", guide)
+                    self.assertNotIn("renderers/", guide)
+                    app = read_json(service / "application.json")
+                    self.assertNotIn("baseline", app)
+                    private = service / ".env.local"
+                    private.write_text("MODEL_NAME=local\n")
+                    self.cli("doctor", self.root)
+                    git(self.root, "add", "-f", str(private))
+                    self.cli("doctor", self.root, ok=False)
 
     def test_combined_services(self):
         self.create("python-service", "algorithm")
@@ -314,26 +527,34 @@ class IntegrationTests(CommandCase):
         self.assertIn("services/backend/.env.local", report)
         self.assertIn("services/algorithm/.env.test", report)
         self.assertNotIn("项目检查失败", report)
-        self.root = self.work / "pair"
-        self.create("none", "agent", "mcp")
 
     def test_add_preserves_custom_indexes_and_refreshes_unedited_rules(self):
+        require_repo("app")
         self.create("none", "agent")
         edited = ("README.md", "docs/README.md")
         for path in edited:
             (self.root / path).write_bytes(b"# Team documentation\r\n")
-        output = self.cli("add", "mcp", "--target", self.root, "--source-mode", "local")
+        output = self.cli("add", "algorithm", "--target", self.root, "--source-mode", "local")
         for path in edited:
             self.assertIn(f"保留已修改的 {path}", output)
             self.assertEqual((self.root / path).read_bytes(), b"# Team documentation\r\n")
         rules = read_text(self.root / "AGENTS.md")
-        self.assertIn("(services/mcp/AGENTS.md)", rules)
+        self.assertIn("(services/algorithm/AGENTS.md)", rules)
         self.assertIn("(standards/README.md)", rules)
         self.assertNotIn("## Agent skills", rules)
         self.cli("doctor", self.root)
 
     def test_python_host(self):
         self.create("python-react")
+        manifest = read_json(self.root / MANIFEST)
+        self.assertEqual(set(manifest["sources"]["repos"]), {"app"})
+        self.assertEqual(manifest["wiring"]["application"]["session_owner"], "backend")
+        self.assertIn("AUTH__COOKIE_PATH=/api", read_text(self.root / "services/backend/.env.local").splitlines())
+        self.assertIn("API_PROXY_TARGET=http://127.0.0.1:15012",
+                      read_text(self.root / "services/frontend/.env.local").splitlines())
+        exporter = self.root / "services/backend/scripts/export_openapi.py"
+        write_text(exporter, "# Full export only\n")
+        self.assertIn("--scope application", self.cli("doctor", self.root))
         self.assertFalse((self.root / "services/frontend/src/modules/agent").exists())
         self.assertIn("services/backend/src/app/bootstrap/", read_text(self.root / "AGENTS.md"))
         (self.root / "services/backend/application.json").unlink()
@@ -342,26 +563,155 @@ class IntegrationTests(CommandCase):
         rules.write_text(read_text(rules) + "\n[broken](../../standards/missing.md)\n", encoding="utf-8")
         self.cli("doctor", self.root, ok=False)
 
+    def test_python_application_settings_and_doctor(self):
+        src = self.work / "app"
+        snapshot(require_repo("app"), "HEAD", src, ["react-frontend-template", "python-backend-template", "standards"])
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"app": {"local_path": "app"}, "agent": {"local_path": "missing"}})
+        # Overlay only PY1's public defaults on a committed source, without running application code.
+        compose = src / "python-backend-template/compose.yaml"
+        body = read_text(compose)
+        if "AUTH__WEB_ORIGINS:" not in body:
+            write_text(compose, body.replace("      DATABASE__URL:\n", "      DATABASE__URL:\n      AUTH__WEB_ORIGINS:\n"))
+        for env in ("local", "test", "production"):
+            set_env(src / "python-backend-template" / f".env.{env}", {
+                "AUTH__COOKIE_PATH": "/api", "AUTH__EXPIRE_MINUTES": "4320", "AUTH__COOKIE_PERSISTENT": "true",
+                "AUTH__WEB_ORIGINS": "" if env == "production" else "http://127.0.0.1:15010,http://localhost:15010",
+            })
+        self.create("python-react", path="/tools/", overrides=(
+            "--sources", cfg, "--port", "frontend=15210", "--port", "backend=15212"))
+        back = self.root / "services/backend"
+        front = self.root / "services/frontend"
+        self.assertIn("      AUTH__WEB_ORIGINS:", read_text(back / "compose.yaml").splitlines())
+        lock = read_json(src / "react-frontend-template/package-lock.json")
+        package = read_json(front / "package.json")
+        for item in (lock, lock["packages"][""]):
+            item.update(name=package["name"], version=package["version"])
+        self.assertEqual(read_json(front / "package-lock.json"), lock)
+        for folder in ("src/app/sql", "docs/database"):
+            source = src / "python-backend-template" / folder
+            sql = list(source.rglob("*.sql"))
+            self.assertTrue(sql)
+            for path in sql:
+                self.assertEqual(path.read_bytes(), (back / folder / path.relative_to(source)).read_bytes())
+        for env in ("local", "test", "production"):
+            with self.subTest(env=env):
+                lines = read_text(back / f".env.{env}").splitlines()
+                origins = "" if env == "production" else "http://127.0.0.1:15210,http://localhost:15210"
+                for line in ("SERVER__PORT=15212", "APP__API_PREFIX=/api", f"APP__ENV={env}",
+                             "APP__SERVICE_NAME=demo-backend", "AUTH__COOKIE_PATH=/tools/api",
+                             "AUTH__EXPIRE_MINUTES=4320", "AUTH__COOKIE_PERSISTENT=true",
+                             "AUTH__WEB_ORIGINS=" + origins):
+                    self.assertIn(line, lines)
+                self.assertFalse(any(v.startswith(("AUTH_COOKIE_PATH=", "AUTH_WEB_ORIGINS=")) for v in lines))
+        self.assertEqual(read_json(front / "package.json")["dependencies"],
+                         read_json(src / "react-frontend-template/package.json")["dependencies"])
+        for path, old, new in (
+            (back / ".env.local", "APP__ENV=local", "APP__ENV=test"),
+            (back / ".env.local", "AUTH__EXPIRE_MINUTES=4320", "AUTH__EXPIRE_MINUTES=0"),
+            (back / ".env.test", "AUTH__COOKIE_PERSISTENT=true", "AUTH__COOKIE_PERSISTENT=bad"),
+            (back / ".env.test", "APP__SERVICE_NAME=demo-backend", "APP__SERVICE_NAME=other"),
+            (back / ".env.production", "APP__API_PREFIX=/api", "APP__API_PREFIX=/tools/api"),
+            (back / ".env.production", "AUTH__COOKIE_PATH=/tools/api", "AUTH__COOKIE_PATH=/api"),
+            (back / ".env.local", "AUTH__WEB_ORIGINS=", "AUTH_WEB_ORIGINS="),
+            (back / "uv.lock", 'name = "demo-backend"', 'name = "wrong"'),
+            (front / ".env.test", "127.0.0.1:15212", "127.0.0.1:15011"),
+            (front / ".env.test", "", "\nAGENT_PROXY_TARGET=http://bad\n"),
+            (front / "vite.config.ts", "127.0.0.1:15212", "127.0.0.1:15011"),
+            (self.root / "deploy/compose.yaml", "backend:15012", "backend:15011"),
+            (self.root / "deploy/compose.dev.yaml", "15212:15012", "15212:15212"),
+            (self.root / "deploy/compose.yaml", "APP__ENV: production", "APP__ENV: local"),
+            (self.root / "deploy/compose.yaml", "AUTH__WEB_ORIGINS", "AUTH_WEB_ORIGINS"),
+            (back / "compose.yaml", "AUTH__WEB_ORIGINS", "AUTH_WEB_ORIGINS"),
+            (back / "compose.yaml", "APP__ENV: production", "APP__ENV: local"),
+            (back / "compose.yaml", "AUTH__WEB_ORIGINS:", "AUTH__WEB_ORIGINS: http://localhost"),
+        ):
+            with self.subTest(file=path.name, key=old):
+                original = read_text(path)
+                self.assertIn(old, original)
+                write_text(path, original.replace(old, new) if old else original + new)
+                try:
+                    self.assertIn(path.name, self.cli("doctor", self.root, ok=False))
+                finally:
+                    write_text(path, original)
+
+        set_env(back / ".env.local", {"AUTH__EXPIRE_MINUTES": "1", "AUTH__COOKIE_PERSISTENT": "false"})
+        self.cli("doctor", self.root)
+        module = front / "src/modules/agent"
+        module.mkdir()
+        self.assertIn("Agent", self.cli("doctor", self.root, ok=False))
+        module.rmdir()
+        lock = src / "python-backend-template/uv.lock"
+        marker = 'source = { virtual = "." }'
+        before, sep, after = read_text(lock).partition(marker)
+        self.assertTrue(sep)
+        write_text(lock, before.rsplit("version =", 1)[0] + 'version = "999.0.0"\n' + marker + after)
+        rejected = self.work / "wrong-lock"
+        out = self.cli("new", rejected, "--name", "Demo", "--base", "python-react", "--sources", cfg,
+                       "--source-mode", "local", "--no-commit", ok=False)
+        self.assertIn("uv.lock", out)
+        self.assertFalse(rejected.exists())
+
+    def test_auth_standard_relative_references(self):
+        src = self.work / "app"
+        snapshot(require_repo("app"), "HEAD", src, [
+            "java-backend-template", "python-backend-template", "react-frontend-template", "standards"])
+        cfg = self.work / "sources.json"
+        write_json(cfg, {"app": {"local_path": "app"}})
+        docs = src / "standards"
+        auth = docs / "auth-contract.md"
+        write_text(auth, "[bridge](agent-access-v1.md)\n")
+        write_text(docs / "agent-access-v1.md", "[samples](./agent-access-v1.json)\n")
+        write_json(docs / "agent-access-v1.json", {"test": "public"})
+        write_text(docs / "extra.md", "unrelated")
+        for base in ("python-react", "java-react"):
+            self.root = self.work / base
+            self.create(base, overrides=("--sources", cfg))
+            with self.subTest(base=base):
+                target = self.root / "standards"
+                self.assertFalse((target / "extra.md").exists())
+                for name in ("agent-access-v1.md", "agent-access-v1.json"):
+                    path = target / name
+                    self.assertTrue(path.is_file(), name)
+                    path.unlink()
+                    self.assertIn(name, self.cli("doctor", self.root, ok=False))
+                    shutil.copyfile(docs / name, path)
+        (docs / "agent-access-v1.json").unlink()
+        dest = self.work / "incomplete"
+        new = ("--name", "Demo", "--base", "python-react", "--sources", cfg, "--source-mode", "local", "--no-commit")
+        self.assertIn("agent-access-v1.json", self.cli("new", dest, *new, ok=False))
+        self.assertFalse(dest.exists())
+        write_text(auth, "No linked contract\n")
+        self.cli("new", dest, *new)
+        self.assertFalse((dest / "standards/agent-access-v1.md").exists())
+        self.cli("doctor", dest)
+
+    def require_ui_baseline(self):
+        require_repo("agent")
+        app = require_repo("app")
+        if not git(app, "ls-tree", "--name-only", "HEAD", "--", "combinations/react-agent/package-lock.json"):
+            self.skipTest("当前 app HEAD 未交付 React + Agent 组合锁，另用受审组合验证")
+
     def test_frontend_routes(self):
-        for base, cap in (("java-react", "algorithm"), ("python-react", "mcp")):
+        self.require_ui_baseline()
+        for base in ("java-react", "python-react"):
             for path in ("/", "/tools/"):
                 with self.subTest(base=base, path=path):
                     self.root = self.work / (base + str(len(path)))
-                    out = self.create(base, "agent", cap, path=path,
+                    out = self.create(base, "agent", "algorithm", path=path,
                                       overrides=("--port", "agent=15073", "--port", "frontend=9050"))
-                    self.assertIn("install.ps1 -Services frontend", out)
-                    self.assertIn("sync-agent-lock.cjs", [p.name for p in (self.root / "scripts").iterdir()])
-                    self.assertEqual(read_json(self.root / MANIFEST)["wiring"]["agent_lock"],
-                                     {"dependency": "react-markdown", "version": "10.1.0"})
+                    self.assertFalse((self.root / "scripts/sync-agent-lock.cjs").exists())
+                    self.assertEqual(read_json(self.root / MANIFEST)["wiring"]["agent_entries"], ["drawer"])
                     self.assertIn("services/frontend/src/modules/agent", read_text(self.root / "project-manifest.json"))
                     self.assertIn("AGENT_PROXY_TARGET=http://127.0.0.1:15073", read_text(self.root / "services/frontend/.env.test"))
                     self.assertTrue((self.root / "services/frontend/src/modules/agent/manifest.ts").is_file())
-                    self.assertTrue((self.root / "services/frontend/src/modules/agent/AgentRoute.tsx").is_file())
+                    self.assertTrue((self.root / "services/frontend/src/modules/agent/AgentSlot.tsx").is_file())
                     self.assertIn("agent", read_text(self.root / "services/frontend/src/app/modules/registry.ts"))
-                    (self.root / "services/frontend/src/modules/agent/AgentRoute.tsx").unlink()
+                    (self.root / "services/frontend/src/modules/agent/AgentSlot.tsx").unlink()
                     self.cli("doctor", self.root, ok=False)
 
     def test_incremental(self):
+        self.require_ui_baseline()
         with patch.dict(os.environ, {"GIT_AUTHOR_NAME": "Test", "GIT_COMMITTER_NAME": "Test",
                                      "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_EMAIL": "test@example.invalid"}):
             self.create("java-react", commit=True)
@@ -386,7 +736,7 @@ class IntegrationTests(CommandCase):
         for name in owned:
             (self.root / name).write_text(f"# 团队维护 {name}\n", encoding="utf-8")
         saved = {p: p.read_bytes() for p in [rules, *(self.root / name for name in owned)]}
-        for cap in ("agent", "algorithm", "mcp"):
+        for cap in ("agent", "algorithm"):
             result = self.cli("add", cap, "--target", self.root, "--source-mode", "local")
             self.assertIn("保留已修改的 AGENTS.md", result)
             self.cli("doctor", self.root)
@@ -400,24 +750,31 @@ class IntegrationTests(CommandCase):
             self.cli("add", cap, "--target", self.root, "--source-mode", "local", ok=False)
         self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), "1")
         self.assertIn("renderers/index.ts", read_text(self.root / "services/agent/docs/business-agent.md"))
+        lock = self.root / "services/frontend/package-lock.json"
+        data = read_json(lock)
+        data["packages"][""]["devDependencies"] = {}
+        write_json(lock, data)
+        self.assertIn("devDependencies", self.cli("doctor", self.root, ok=False))
 
     def test_legacy_project_stays_legacy(self):
+        require_repo("app")
         plan = project_plan(self.root, "orders", "java-react", version="2.3.4", services_dir="")
         del plan["initializer"]
         assembly.create(self.root, plan, configuration(None), no_commit=True)
         self.cli("doctor", self.root)
-        self.cli("add", "agent", "--target", self.root, "--source-mode", "local")
+        self.cli("add", "algorithm", "--target", self.root, "--source-mode", "local")
         self.cli("doctor", self.root)
         old = read_json(self.root / MANIFEST)
         self.assertNotIn("initializer", old)
         self.assertEqual(old["project"]["version"], "2.3.4")
-        self.assertEqual(old["wiring"], {"agent": True})
-        self.assertIn("npm install", read_text(self.root / "docs/STATUS.md"))
+        self.assertFalse(old["wiring"]["agent"])
+        self.assertNotIn("npm install", read_text(self.root / "docs/STATUS.md"))
         for name in ("check.ps1", "install.sh", "sync-agent-lock.cjs"):
             self.assertFalse((self.root / "scripts" / name).exists())
-        self.assertIn("'agent'", read_text(self.root / "scripts/dev.ps1"))
+        self.assertIn("'algorithm'", read_text(self.root / "scripts/dev.ps1"))
 
     def test_runtime_doctor_and_conflict(self):
+        require_repo("app")
         self.create("none", "agent", overrides=("--version", "2.1.3"))
         plan = read_json(self.root / MANIFEST)
         self.assertEqual(plan["project"]["version"], "2.1.3")
@@ -426,8 +783,8 @@ class IntegrationTests(CommandCase):
         dev.write_text(content.replace("15016", "15099"), encoding="utf-8")
         self.assertIn("scripts/dev.sh", self.cli("doctor", self.root, ok=False))
         dev.write_text(content + "# team edit\n", encoding="utf-8")
-        self.assertIn("dev.sh", self.cli("add", "mcp", "--target", self.root, "--source-mode", "local", ok=False))
-        self.assertFalse((self.root / "services/mcp").exists())
+        self.assertIn("dev.sh", self.cli("add", "algorithm", "--target", self.root, "--source-mode", "local", ok=False))
+        self.assertFalse((self.root / "services/algorithm").exists())
         self.assertEqual(read_json(self.root / MANIFEST), plan)
         (self.root / "scripts/check.ps1").unlink()
         self.assertIn("check.ps1", self.cli("doctor", self.root, ok=False))
@@ -436,14 +793,15 @@ class IntegrationTests(CommandCase):
         self.assertIn("current_version", self.cli("doctor", self.root, ok=False))
 
     def test_git_sources(self):
+        self.require_ui_baseline()
         sources = self.work / "sources.json"
         write_json(sources, {key: {"url": config["local_path"].as_uri(), "ref": config["ref"]}
                              for key, config in configuration(None).items()})
-        self.create("python-react", "agent", "mcp", overrides=("--sources", sources, "--source-mode", "git"))
+        self.create("python-react", "agent", overrides=("--sources", sources, "--source-mode", "git"))
         self.assertNotIn("file://", read_text(self.root / MANIFEST))
 
     def test_interactive_git_confirm(self):
-        repo = configuration(None)["agent"]["local_path"]
+        repo = require_repo("agent")
         config = self.work / "mirror.json"
         write_json(config, {"agent": {"url": repo.as_uri(), "ref": "main"}})
         with patch("builtins.input", side_effect=[str(self.root), "example", "none", "none", "agent", "", "y"]):
@@ -455,6 +813,7 @@ class IntegrationTests(CommandCase):
         self.cli("doctor", self.root)
 
     def test_interactive_local_resolves_once(self):
+        require_repo("agent")
         def dirty_repo(cwd, *args, **kwargs):
             if args[0] == "status":
                 return " M README.md"
@@ -470,17 +829,17 @@ class IntegrationTests(CommandCase):
 
     def test_unversioned_directory(self):
         source = self.work / "plain"
-        (source / "backend").mkdir(parents=True)
-        repo = configuration(None)["agent"]["local_path"]
-        from project_init.common import contract, copy_tree
-        spec = contract("agent")
-        copy_tree(repo / "backend", source / "backend", spec.get("include"),
-                  agent=True, exclude=tuple(spec.get("exclude", ())))
+        repo = require_repo("agent")
+        snapshot(repo, "HEAD", source, ["backend"], agent=True)
         shutil.copyfile(source / "backend/.env.example", source / "backend/.env.local")
         (source / "backend/app/.env.private").write_text("private")
+        for name in ("embedded_mcp", "external_mcp"):
+            (source / f"backend/app/{name}.py").write_text("fixture")
         config = self.work / "sources.json"
         write_json(config, {"agent": {"local_path": "plain"}, "app": {"local_path": "missing"}})
         self.create("none", "agent", overrides=("--sources", config))
         self.assertFalse((self.root / "services/agent/.env.local").exists())
         self.assertFalse((self.root / "services/agent/app/.env.private").exists())
+        for name in ("embedded_mcp", "external_mcp"):
+            self.assertEqual(read_text(self.root / f"services/agent/app/{name}.py"), "fixture")
         self.assertIsNone(read_json(self.root / MANIFEST)["sources"]["repos"]["agent"]["commit"])

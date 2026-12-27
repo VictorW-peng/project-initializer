@@ -31,9 +31,11 @@ def git(cwd, *args, binary=False, **kwargs):
 def _merge_sources(configs, file):
     settings = read_json(file)
     mode = settings.pop("source_mode", None)
+    if "repos" in settings and len(settings) != 1:
+        raise ValueError(f"{file.name} 请统一在 repos 内配置来源")
     repos = settings.get("repos", settings)
-    if not isinstance(repos, dict) or repos.keys() - {"app", "agent", "mcp"}:
-        raise ValueError(f"{file.name} 仅支持 source_mode、app、agent、mcp")
+    if not isinstance(repos, dict) or repos.keys() - {"app", "agent"}:
+        raise ValueError(f"{file.name} 仅支持 source_mode、app、agent")
     for key, update in repos.items():
         if not isinstance(update, dict) or update.keys() - {"local_path", "url", "ref"}:
             raise ValueError(f"{file.name} 中的 {key} 来源配置无效")
@@ -91,7 +93,7 @@ def describe_sources(file: Path | None = None) -> dict:
     mode, configs = resolved_sources(file)
     user_path = _user_sources_path()
     repos = {}
-    for key in ("app", "agent", "mcp"):
+    for key in ("app", "agent"):
         cfg = configs[key]
         local_path = cfg["local_path"]
         repos[key] = {
@@ -127,7 +129,7 @@ def required(manifest, roles, old_standards=()):
     needed = set()
     for r in roles:
         needed.update(contract(manifest["components"][r]["template"])["standards"])
-    if needed - set(old_standards):
+    if needed - set(old_standards) or ("agent" in roles and manifest["components"]["agent"].get("frontend_dir")):
         keys.add("app")
     return sorted(keys)
 
@@ -188,7 +190,8 @@ def _resolve_git_revisions(repo: Path, url: str, revisions: dict[str, str]) -> d
 
 
 def resolve_revisions(repo_key: str, revisions: dict[str, str], configs: dict, work: Path,
-                      mode: str, paths: list[str], *, agent: bool = False) -> tuple[dict[str, Path], dict[str, str], dict]:
+                      mode: str, paths: list[str], *, agent: bool = False,
+                      paired: tuple[str, ...] = ()) -> tuple[dict[str, Path], dict[str, str], dict]:
     """Export multiple committed revisions of one source repo into isolated temp trees."""
     if mode not in ("local", "git"):
         raise ValueError(f"无效来源模式 {mode}")
@@ -215,6 +218,10 @@ def resolve_revisions(repo_key: str, revisions: dict[str, str], configs: dict, w
         tree = work / f"tree-{repo_key}-{label}"
         tree.mkdir(parents=True, exist_ok=True)
         snapshot(repo, sha, tree, unique_paths, agent=agent)
+        # Only specific public dependency declarations outside the component are compared.
+        for name in paired:
+            if git(repo, "ls-tree", "--name-only", sha, "--", name) == name:
+                snapshot(repo, sha, tree, [name])
         trees[label] = tree
     return trees, shas, {"repo": repo_key, "mode": mode, "url": shared}
 
@@ -223,6 +230,8 @@ def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan
     """With work=None perform a read-only local plan, never clone or export."""
     results = {}
     repos = manifest["sources"]["repos"]
+    ui = "agent" in roles and bool(manifest["components"]["agent"].get("frontend_dir"))
+    baseline = manifest["components"].get("frontend", {}).get("source_commit") if ui and "frontend" not in roles else None
     component_keys = {contract(manifest["components"][role]["template"])["source_repo"] for role in roles}
     for key in required(manifest, roles, old_standards=old_standards):
         config = configs[key]
@@ -235,21 +244,24 @@ def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan
             paths = {contract(manifest["components"][role]["template"])["source_subdir"]
                      for role in roles if contract(manifest["components"][role]["template"])["source_repo"] == key}
             if key == "app":
-                paths.add("standards")
-            if key == "agent" and manifest["wiring"]["agent"]:
+                if key in component_keys:
+                    paths.add("standards")
+                if ui:
+                    paths.update(("react-frontend-template", "combinations/react-agent"))
+            if key == "agent" and ui:
                 paths.add("frontend-module")
+            pinned = baseline if key == "app" else None
             if mode == "git":
                 repo = work / ("clone-" + key)
-                revision = _resolve_git_revisions(repo, url, {"target": ref})["target"]
-                tree = work / ("tree-" + key)
-                snapshot(repo, revision, tree, sorted(paths), agent=(key == "agent"))
-                repo = tree
+                revision = _resolve_git_revisions(repo, url, {"target": pinned or ref})["target"]
             else:
                 repo = config["local_path"].resolve()
                 if not repo.is_dir():
                     raise ValueError(f"缺少 {key} 源目录 {repo}，请用 --sources 配置")
                 if (repo / ".git").exists():
-                    if use_local_plan and key in repos:
+                    if pinned:
+                        revision = git(repo, "rev-parse", "--verify", f"{pinned}^{{commit}}")
+                    elif use_local_plan and key in repos:
                         # Archive the exact commit the user approved, even if HEAD moved.
                         revision = repos[key]["commit"]
                         if not revision:
@@ -264,16 +276,34 @@ def resolve(manifest, roles, configs, work: Path | None, mode, *, use_local_plan
                         ref = git(repo, "branch", "--show-current") or "HEAD"
                         if git(repo, "status", "--porcelain"):
                             print(f"WARNING {key} 存在未提交改动，仅导出 HEAD", file=sys.stderr)
-                    if work is not None:
-                        tree = work / ("tree-" + key)
-                        snapshot(repo, revision, tree, sorted(paths), agent=(key == "agent"))
-                        repo = tree
                 else:
+                    if pinned:
+                        raise ValueError("追加聊天入口需原宿主 Git 基线，不能改用无版本目录")
                     ref = "directory"
-            for subdir in paths:
-                check_path(repo / subdir)
-                if not (repo / subdir).is_dir():
-                    raise ValueError(f"缺少 {key} 模板目录 {subdir}")
+            references = []
+            if ui and key == "agent":
+                references = ["test-host/package.json"]
+            if ui and key == "app":
+                references = ["combinations/react-agent/package.json", "combinations/react-agent/package-lock.json"]
+            if revision and work is not None:
+                tree = work / ("tree-" + key)
+                snapshot(repo, revision, tree, sorted(paths), agent=(key == "agent"))
+                if ui and key == "agent":
+                    snapshot(repo, revision, tree, references)
+                repo = tree
+            if revision and work is None:
+                # A dirty working copy must not make an incomplete Git snapshot look usable.
+                for name in sorted(paths) + references:
+                    if not git(repo, "ls-tree", "--name-only", revision, "--", name):
+                        raise ValueError(f"{key} 所选版本缺少 {name}")
+            else:
+                for name in sorted(paths) + references:
+                    item = repo
+                    for segment in Path(name).parts:
+                        item /= segment
+                        check_path(item)
+                    if not (item.is_file() if name in references else item.is_dir()):
+                        raise ValueError(f"缺少 {key} 模板文件或目录 {name}")
             results[key] = repo
         record = {"mode": mode, "ref": ref, "url": shared, "commit": revision}
         if key not in repos:

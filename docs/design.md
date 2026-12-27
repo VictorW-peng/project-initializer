@@ -1,7 +1,7 @@
 # `project-initializer` 设计与版本规划
 
 > [!NOTE]
-> **架构演进说明**：自重构为纯 Agent Skills 套件并迁移至新仓库 `app-project-templates` 后，本仓在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本），面向 7 套完全独立且自带 `Dockerfile` / `service.{sh,ps1}` / `template.json` / `application.json` 的现代模板（`react-frontend`、`java-backend`、`python-backend`、`java-service`、`python-service`、`agent`、`mcp`，默认顺延端口 `15010–15017`，保留对存量旧全栈清单与顶层目录项目的兼容）。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的历史背景，第 13 节记录当前纯 Skill 与通用升级引擎架构。
+> **架构演进说明**：自重构为纯 Agent Skills 套件并迁移至新仓库 `app-project-templates` 后，本仓在 `skills/` 下提供 4 个 `biz-*` 独立 Skill（`biz-init` 承载共享 `scripts/` 与 `assets/`，`biz-add`、`biz-upgrade`、`biz-doctor` 复用同级脚本），面向 6 套完全独立且自带 `Dockerfile` / `service.{sh,ps1}` / `template.json` / `application.json` 的现代模板（`react-frontend`、`java-backend`、`python-backend`、`java-service`、`python-service`、`agent`，默认顺延端口 `15010–15016`，保留对存量旧全栈清单与顶层目录项目的兼容）。当前实际用法见[README](../README.md)与[命令行说明](cli.md)；下方第 1–12 节保留 v0.1.0–v0.3.0 的历史背景，第 13 节记录当前纯 Skill 与通用升级引擎架构。
 
 初始化器从本地目录或 Git 分支装配项目，保持上游仓库不变。业务仓交付后应能独立开发、构建和部署，无需保留初始化工具或上游检出目录。
 
@@ -433,7 +433,7 @@ project-initializer/
 | 项目 | `deploy/compose.dev.yaml` | `deploy/compose.yaml` |
 | --- | --- | --- |
 | 镜像 | 已支持的角色使用 `build`，其余读取外部镜像 | 全部使用显式 `image`，包括 Agent。无 `build`，不引用源码目录 |
-| 配置 | 使用 `local` 及组件本机覆盖，容器监听与依赖地址按容器网络调整 | 使用 `production` 及现场注入，按角色映射 `APP_ENV`、`SERVICE_ENV` 等现有变量 |
+| 配置 | Java、Python 应用使用 `development` 与 local 配置及可选私有覆盖，React 保留 production 构建。[容器供参](cli.md#开发容器的运行配置) | 使用 `production` 及现场注入，按角色映射 `APP_ENV`、`SERVICE_ENV` 等现有变量 |
 | 网络 | 调试端口默认仅映射到宿主回环地址 | 内部组件通过服务名互访。只发布必要入口，无前端时按用途明确对外服务 |
 | 生命周期 | 支持本地重建、查看日志与停止 | 声明健康检查、重启策略和持久化卷，更新容器时保留业务数据 |
 
@@ -541,12 +541,18 @@ deploy/
 
 ## 13. 纯 Skill 形态与通用模板升级底座
 
+普通业务应用默认使用独立 React 和 Java 模板，也可在新建时选择 `python-react`。只需应用来源，由所选后端处理登录、成员与授权。两种组合共用 `wiring.application` 和前端同源 API，按各自模板确定环境键、端口与快照流程，见 [CLI](cli.md#python-react)。需要智能体时显式选择 Agent。按 ADR 0030，Agent 可消费外部 MCP，也可按需开启内置服务。第 1–12 节的旧组合和端口表仅作历史记录。
+
+[轻量组合](cli.md#轻量应用)由 `plan.py` 按明确组件选择记录 `wiring.application`。登录与 API 目标同时指向 Agent。默认独立对话用 `entry=chat`，业务入口和仅 API 用 `entry=business`。代理按清单选择保留或移除 `agent/`，不按端口猜测。`light.py` 只改写标准宿主的已知代理和关联测试，追加时校验原目标与业务首页。宿主顶栏及管理路由独立于助手使用权。身份失效在内存中暂停对话，点击后才重开。
+
 ### 13.1 目录与调用形态
 - **独立 `biz-*` Skills 套件**：`skills/` 下拆分为 `biz-init`（对话式建项，带选项中文介绍与序号确认表，承载共享底座 `scripts/cli.py`、`scripts/project_init/`、`assets/`）、`biz-add`、`biz-upgrade`、`biz-doctor`（后三者通过 `../biz-init/scripts/cli.py` 复用同一套确定性引擎）；仓库根目录保留 `skills/`、`docs/`、`tests/`、`.scratch/`、`README.md`、`AGENTS.md`。
 - **零安装分发**：用户将 `skills/biz-*` 四个目录并列复制或软链到 Coding Agent 全局 skills 目录即可使用。模板源配置按 `--sources` > `PROJECT_INIT_SOURCES` > `~/.project-initializer/sources.json` > `skills/biz-init/assets/sources.json` 合并。
-- **统一 `services/` 组件目录**：新建 `monorepo` 项目的各组件统一置于 `services/` 下（`services/frontend`、`services/backend`、`services/agent`、`services/algorithm`、`services/mcp`），共享目录（`scripts/`、`deploy/`、`docs/`、`standards/`）留在项目根；`replan`、`doctor`、`add`、`template-diff`、`template-sync` 与 `sync-agent-lock.cjs` 继续兼容存量顶层目录项目。
+- **统一 `services/` 组件目录**：新建 `monorepo` 项目的各组件统一置于 `services/` 下（`services/frontend`、`services/backend`、`services/agent`、`services/algorithm`），共享目录（`scripts/`、`deploy/`、`docs/`、`standards/`）留在项目根；`replan`、`doctor`、`add`、`template-diff` 与 `template-sync` 沿用项目目录约定。
 - **解耦模板文件名与脚本布局**：独立服务与 Agent 清单改用黑名单排除（`exclude` + `common.blocked`），不再写死顶层脚本白名单；`doctor.py` 与 `dev.{ps1,sh}` 自动兼容 `service.sh`/`service.ps1` 统一入口与传统 `{start,stop,install}.sh` + `windows/*.ps1` 布局。
 - **移除双击向导**：日常创建改为对话式流程（感知空/非空工作目录 → 采集需求 → `--dry-run` 预览确认 → 执行创建），移除 `start.bat`、`wizard.py`、`package_windows.py`、`docs/quickstart.txt`、`project-init.py` 和 `pyproject.toml`。
+
+业务应用的助手服务、代理和网页入口分别按 `components.agent`、`wiring.agent_proxy`、`wiring.agent_entries` 判断。`agent_bridge` 标明应用身份负责方，含聊天时才有 `frontend_dir`。标准组合使用配对锁，升级扫描将组件外的组合清单、锁和 Agent 测试宿主依赖变化列为人工核对项。见[助手入口与运行绑定](cli.md#助手入口与运行绑定)。
 
 ### 13.2 通用模板升级原语（模板权威 + 影响面驱动）
 - **核心原则**：模板代表经过验证的最佳实践。业务侧在框架层沉淀出的通用好能力应先反哺模板仓；业务项目升级时不再默认维护框架层双分支合并，而是基于影响面与回归成本在「1. 暂不升级 / 2. 先沉淀再升级 / 3. 按新版模板对齐升级」之间拍板。

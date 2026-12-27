@@ -4,12 +4,11 @@ import os
 from tempfile import TemporaryDirectory
 import time
 
-from . import doctor, root_assets, standards, wiring
+from . import doctor, frontend, light, root_assets, standards, wiring, xinjing
 from .common import LEGACY_TEMPLATES, check_path, read_text, write_json, write_text
 from .exporters.agent_exporter import export_agent
 from .exporters.manifest_exporter import export_component
-from .exporters.mcp_exporter import export_mcp
-from .plan import MANIFEST, replan
+from .plan import MANIFEST, is_light, replan
 from .source import git, resolve
 
 
@@ -21,25 +20,40 @@ def empty_target(target):
 
 def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
     parts = manifest["components"]
+    pair = None
+    if "agent" in roles and parts["agent"].get("frontend_dir"):
+        original, pair = frontend.chat_pair(sources)
+        if "frontend" not in roles:
+            dest = root / parts["frontend"]["dir"]
+            if frontend.read_package(dest) != frontend.named_pair(original, manifest["project"]):
+                raise ValueError("package.json 或 package-lock.json 与原宿主基线不同，请人工合并，未覆盖")
+            package, lock = frontend.named_pair(pair, manifest["project"])
+            write_json(dest / "package.json", package)
+            write_json(dest / "package-lock.json", lock)
     for role in roles:
         template = parts[role]["template"]
         if progress and not (role == "frontend" and template in LEGACY_TEMPLATES):
             progress(role)
         if role == "frontend" and template not in LEGACY_TEMPLATES:
-            export_component(root, sources["app"], manifest, role)
+            export_component(root, sources["app"], manifest, role, pair=pair)
         elif role in ("backend", "algorithm"):
             export_component(root, sources["app"], manifest, role)
         elif role == "agent":
             export_agent(root, sources["agent"], manifest)
-        elif role == "mcp":
-            export_mcp(root, sources["mcp"], manifest)
     standards.merge(root, sources.get("app"), manifest, old_groups)
     directories = [root / parts[role]["dir"] for role in roles]
     standards.relocate(root, directories)
+    if "agent" in roles and manifest["wiring"].get("agent_bridge"):
+        backend = parts["backend"]
+        if "backend" in roles and backend["template"] == "python-backend":
+            wiring.check_python_bridge(root / backend["dir"])
+        wiring.enable_bridge(root / backend["dir"])
     if "agent" in roles and manifest["wiring"]["agent"]:
         if progress:
             progress("chat")
         wiring.wire(root, manifest)
+    if "frontend" in roles:
+        xinjing.configure(root, manifest)
     write_json(root / MANIFEST, manifest)
 
 
@@ -104,8 +118,8 @@ def create(target, manifest, configs, no_commit, *, progress=None):
     return report
 
 
-def additional_plan(old, capability, port):
-    manifest = replan(old, capability, port)
+def additional_plan(old, capability, port, agent_entries=None):
+    manifest = replan(old, capability, port, agent_entries)
     for role, item in old["components"].items():
         manifest["components"][role].update(item)
     manifest["sources"]["repos"] = dict(old["sources"]["repos"])
@@ -120,15 +134,10 @@ def safe_target(root, relative):
     return current
 
 
-def prepare_host(root, stage, originals, frontend_dir):
-    """Only the files touched by wiring are inputs. No caches or personal files."""
-    if (root / frontend_dir / wiring.REGISTRY).is_file():
-        names = [wiring.REGISTRY, wiring.STYLELINT, *wiring.GUARDS, *wiring.ENVS, "package.json"]
-    else:
-        names = [wiring.ROUTES, wiring.TOKENS, wiring.VITE, wiring.STYLELINT, *wiring.GUARDS,
-                 *wiring.ENVS, "package.json", "src/app/routes/route-constants.ts"]
+def prepare_host(root, stage, originals, directory, names):
+    """Stage only the public files owned by this change."""
     for name in names:
-        rel = Path(frontend_dir) / name
+        rel = Path(directory) / name
         originals[rel] = safe_target(root, rel).read_bytes()
         (stage / rel).parent.mkdir(parents=True, exist_ok=True)
         (stage / rel).write_bytes(originals[rel])
@@ -141,8 +150,32 @@ def changes(root, work, old, manifest, capability, sources):
     for path in (part["dir"], part.get("frontend_dir")):
         if path and safe_target(root, Path(path)).exists():
             raise ValueError(f"组件目录已存在 {path}")
-    if part.get("frontend_dir"):
-        prepare_host(root, stage, originals, manifest["components"]["frontend"]["dir"])
+    if capability == "agent":
+        if manifest["wiring"].get("agent_bridge"):
+            backend = old["components"]["backend"]
+            if backend["template"] == "python-backend":
+                wiring.check_python_bridge(root / backend["dir"])
+            prepare_host(root, stage, originals, backend["dir"], wiring.ENVS)
+        if "frontend" in old["components"]:
+            directory = old["components"]["frontend"]["dir"]
+            if old["components"]["frontend"]["template"] == "react-frontend":
+                wiring.check_agent_proxy(root / directory)
+            names = list(wiring.ENVS)
+            if is_light(manifest):
+                names.extend(light.PROXY_FILES)
+                if light.chat_home(manifest):
+                    light.check_home_baseline(root / directory, sources["app"], manifest["project"]["name"])
+                    names.extend(light.HOME_TESTS)
+            if part.get("frontend_dir"):
+                wiring.check_slots(root / directory, manifest["wiring"]["agent_entries"])
+                slot = safe_target(root, Path(directory) / wiring.SLOT_TEST)
+                original = sources["app"] / "react-frontend-template" / wiring.SLOT_TEST
+                check_path(original)
+                if not slot.is_file() or not original.is_file() or read_text(slot) != read_text(original):
+                    raise ValueError(f"{slot} 与原槽测试不同，请手工合并")
+                names.extend([wiring.REGISTRY, wiring.SLOT_TEST, wiring.STYLELINT, *wiring.GUARDS,
+                              "package.json", "package-lock.json"])
+            prepare_host(root, stage, originals, directory, names)
     if old["standards"]:
         write_text(previous / "standards/README.md", standards.index(old["standards"]))
     export(stage, manifest, sources, [capability], old["standards"])
@@ -175,9 +208,9 @@ def changes(root, work, old, manifest, capability, sources):
     return files, originals, preserved
 
 
-def add(root, capability, port, configs, mode):
+def add(root, capability, port, configs, mode, agent_entries=None):
     old = doctor.read_manifest(root)
-    manifest = additional_plan(old, capability, port)
+    manifest = additional_plan(old, capability, port, agent_entries)
     require_valid(root)
     with TemporaryDirectory(prefix=".project-add-", dir=root.parent) as folder:
         work = Path(folder)
@@ -186,6 +219,9 @@ def add(root, capability, port, configs, mode):
             old_standards=old["standards"],
         )
         files, originals, preserved = changes(root, work, old, manifest, capability, sources)
+        for rel, data in originals.items():
+            if safe_target(root, rel).read_bytes() != data:
+                raise ValueError(f"文件已经变化 {rel}")
         applied, created = [], []
         try:
             for rel in sorted(files, key=lambda p: p == Path(MANIFEST)):

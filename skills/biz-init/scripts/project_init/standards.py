@@ -3,14 +3,14 @@ import os
 from pathlib import Path
 import re
 
-from .common import copy_tree, read_text, write_text
+from .common import check_path, copy_tree, read_text, write_text
 
 LINK = re.compile(r"\]\((?P<url>(?:\.\.?/)*standards/[^)\s#]*)(?P<anchor>#[^)]*)?\)")
 PURPOSES = {
     "java": "Java 编码和 Spring Boot 开发，模块划分与权限规则见后端文档。",
     "python": "Python 编码、依赖、异步与测试，各服务独立维护运行环境。",
     "database": "数据库设计与 SQL 参考，按项目选用的数据库和交付方式执行。",
-    "auth-contract.md": "前后端统一认证接口契约（/api/auth/* 五端点与错误形态）。",
+    "auth-contract.md": "前后端统一认证接口契约（登录、会话与授权）。",
     "frontend": "前端技术选型、交互与 AI 功能开发，路由和认证遵循宿主约定。",
     "ui": "视觉与样式参考，按项目约定选择适用版本。",
     "templates/frontend": "设计页面时使用的 UI 简报模板。",
@@ -26,12 +26,26 @@ def relative(path: Path, doc: Path):
     return Path(os.path.relpath(path, doc.parent)).as_posix()
 
 
+def auth_references(directory: Path):
+    """Follow only the public, same-directory links owned by the auth contract."""
+    for name, target in (("auth-contract.md", "agent-access-v1.md"),
+                         ("agent-access-v1.md", "agent-access-v1.json")):
+        path = directory / name
+        check_path(path)
+        if not path.is_file() or not re.search(rf"\]\((?:\./)?{re.escape(target)}(?:#[^)]*)?\)", read_text(path)):
+            break
+        yield target
+
+
 def merge(root, source, manifest, old_groups=()):
     groups = manifest["standards"]
     if not groups or set(groups) == set(old_groups):
         return
     dst = root / "standards"
-    copy_tree(source / "standards", dst, sorted(set(groups) - set(old_groups)))
+    selected = set(groups) - set(old_groups)
+    if "auth-contract.md" in selected:
+        selected.update(auth_references(source / "standards"))
+    copy_tree(source / "standards", dst, sorted(selected))
     write_text(dst / "README.md", index(groups))
     # Some standards link back to both source templates. Keep links to the selected host only.
     front = manifest["components"].get("frontend", {}).get("template")

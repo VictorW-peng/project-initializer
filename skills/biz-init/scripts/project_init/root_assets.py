@@ -1,8 +1,9 @@
 """Render the shared project files from the resolved component plan."""
 from pathlib import Path
 
+from . import xinjing
 from .common import ENVIRONMENTS, LEGACY_TEMPLATES, contract, read_text, resource, write_text
-from .plan import START_ORDER, runtime_records
+from .plan import LIGHT_PREFIX, START_ORDER, is_light, loopback_origins, runtime_records
 
 
 LOCAL_HINT = ("请先阅读 README.md 和 docs/STATUS.md，在项目根目录运行 "
@@ -40,7 +41,7 @@ def _git_files(root: Path, components: dict) -> None:
     _merge(root / ".gitattributes", _template("project/gitattributes"))
 
 
-def _status(components: dict, base: str, legacy: bool) -> str:
+def _status(components: dict, base: str, legacy: bool, light=False) -> str:
     tasks = []
     backend_part = components.get("backend", {})
     backend = backend_part.get("template")
@@ -50,32 +51,59 @@ def _status(components: dict, base: str, legacy: bool) -> str:
             tasks.append("准备 PostgreSQL 和所选缓存（默认 Redis）。请由 DBA 按 "
                          f"[数据库说明](../{backend_dir}/docs/database/README.md) 初始化新库。"
                          f"本机连接和令牌覆盖放在 `{backend_dir}/.env.local.local`。")
+            if backend == "java-backend" and "frontend" in components:
+                tasks.append("Java 负责本地登录、成员和授权。本机使用根目录原生脚本，私下配置 `TOKEN_SECRET`。"
+                             "开发容器使用 `APP_ENV=local`。生产部署需 HTTPS、真实网页来源 `AUTH_WEB_ORIGINS`、"
+                             "数据库与缓存配置。核对同源 API 与 Cookie 路径，在运行时注入凭据。")
         elif backend in ("python-backend", "python-react"):
             tasks.append(f"按[后端指南](../{backend_dir}/docs/guide.md)配置数据库和认证，由 DBA 准备所需表结构。")
-    if "frontend" in components and "backend" not in components:
+            if backend == "python-backend" and "frontend" in components:
+                tasks.append("Python 负责登录、成员和授权。将 `DATABASE__URL` 注入进程或私有 "
+                             f"`{backend_dir}/.env.local.local`。开发容器使用 `APP__ENV=local`。"
+                             "生产须注入精确的 HTTPS 网页来源 "
+                             "`AUTH__WEB_ORIGINS`，禁止使用回环地址。")
+                tasks.append(f"按锁安装后，在 `{backend_dir}` 用该项目 Python 执行 "
+                             r"`.\.venv-windows\Scripts\python.exe scripts/export_openapi.py --scope application "
+                             r'--output "<临时绝对路径>"`（Linux 使用 `.venv/bin/python`）。'
+                             f"在 `{components['frontend']['dir']}` 将 `OPENAPI_SOURCE` 显式设为该文件绝对路径，"
+                             "依次执行 `npm run api:sync`、`npm run api:check`，再验证与构建。"
+                             "若后端尚不支持该范围，请核对模板版本，不要导入全量路由。")
+    if backend in ("java-backend", "python-backend"):
+        tasks.append("`deploy/compose.dev.yaml` 使用 Compose 2.24+，需要后端 Dockerfile 的 `development` 阶段。"
+                     "缺少该阶段时请用原生脚本。开发容器先加载 "
+                     f"`{backend_dir}/.env.local`，再加载可选私有 `{backend_dir}/.env.local.local`。"
+                     "运行时提供容器可达的数据库及所选缓存配置。不要把宿主回环当作容器内的宿主地址。"
+                     "生产镜像保留 `runtime` 阶段和 production 限制。")
+    if "frontend" in components and "backend" not in components and not light:
         front_dir = components["frontend"]["dir"]
         tasks.append(f"当前组合未包含本地业务后端，请按实际后端在 `{front_dir}/.env.*` 中配置 `API_PROXY_TARGET`。")
-    if "frontend" in components and "agent" in components:
-        front_dir = components["frontend"]["dir"]
-        tasks.extend([
-            (f"在 `{front_dir}/` 执行一次 `npm install`，同步并提交含 `react-markdown` 的 `package-lock.json`。"
-             if legacy else "首次运行 `.\\scripts\\install.ps1 -Services frontend` 或 "
-             f"`bash scripts/install.sh --services frontend` 后，审阅并提交 `{front_dir}/package-lock.json` 的 "
-             "`react-markdown` 依赖变更。"),
-            "正式认证接入后核验登录态变更事件与聊天身份重置。",
-            "若生产构建触发 `check-bundle-budget.mjs` 告警，检查分包并评估体积预算。",
-        ])
+    if components.get("agent", {}).get("frontend_dir"):
+        tasks.append("聊天组件已按宿主组合锁装配。按锁安装，核对构建预算和登录变化后的身份清理。")
     if "agent" in components:
         directory = components["agent"]["dir"]
         if not legacy:
-            tasks.append("在 Agent 私有配置中核对 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。"
+            tasks.append(f"开发容器从私有 `{directory}/.env.local` 加载模型和数据库参数。"
+                         "在 Agent 私有配置中核对 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。"
                          "模型地址应指向模型服务，避免沿用与前端冲突的示例端口。")
-        tasks.append(f"在 `{directory}` 将 `.env.example` 复制为私有 `.env.local`，配置模型。"
-                     "测试和生产环境须为 Agent 接入正式认证与 `AccessPolicy`。")
-        if "mcp" in components:
-            tasks.append("联调 Agent 和 MCP 前核对 `MCP_DELEGATION_ISSUER` 与委托身份。")
-    if "mcp" in components:
-        tasks.append("MCP 容器监听非回环地址，部署前按服务文档注入 `SECURITY_BEARER_TOKEN` 等凭据。")
+        if backend in ("java-backend", "python-backend"):
+            tasks.append("在部署环境显式设置 `AGENT_ID`。同一应用同一环境的后端和助手独立注入相同 "
+                         "`AGENT_BRIDGE_TOKEN`，不写进仓库。使用根 `scripts/dev` 启动，应用端 "
+                         "`AGENT_BRIDGE_APP_ID` 取同一个编号。助手按 required 复核登录，"
+                         "保留 `.env.example` 开发示例，不用示例身份运行。开发和生产编排都要通过 Compose 插值"
+                         "提供上述编号、鉴别值和 `AGENT_BRIDGE_BASE_URL`。使用助手容器可达且证书链受信的 "
+                         "HTTPS 地址，指向同一应用和环境。不要直接使用开发编排上线。")
+            tasks.append("由 DBA 按应用后端 docs/database/ 指南核对新建种子或追加权限增量。"
+                         "管理员单独授予 `business:agent:use` 与台账读权，生成时不授权。")
+        elif light:
+            tasks.append(f"轻量应用由同一 Agent 处理登录、管理与助手。按[首次部署](../{directory}/app/business/light/README.md)"
+                         "请 DBA 预建 `light_app`，核对迁移和首管授权。注入 `POSTGRESQL_DATABASE_URL` 和显式的 "
+                         "`AGENT_ID`，使用根启动脚本，禁用远程桥接。部署时提供实际 HTTPS 来源 `AUTH__WEB_ORIGINS`。")
+            tasks.append(f"代理在 `{base}api/agent/` 和 `{base}api/` 只去站点前缀，助手探活为 `/api/agent/health`。"
+                         f"按锁安装后，用 `{directory}` 的 Python 运行 `python scripts/export_application.py --output <临时绝对路径>`，"
+                         "带上同一应用编号和环境。只同步 /api 下 14 项应用操作。前端显式设置 `OPENAPI_SOURCE` 指向该文件，"
+                         "再运行 `npm run api:sync` 和 `npm run api:check`。")
+        else:
+            tasks.append(f"在 `{directory}` 核对私有环境设置。正式服务须另接可信 AccessPolicy。")
     if backend in ("java-backend", "java-react"):
         tasks.append("`PYTHON_SERVICE_ENABLED` 默认关闭，如需调用外部 Python 服务先确认接口与令牌并完成联调。")
     missing_docker = [role for role, item in components.items() if not contract(item["template"]).get("docker")]
@@ -136,7 +164,7 @@ def _navigation(components: dict, standards: list[str]) -> tuple[str, str, str]:
                 label = "Python 独立服务"
         else:
             label = {"frontend": "React 前端基座", "agent": "AI 智能体服务",
-                     "algorithm": "Python 算法服务", "mcp": "MCP 工具服务"}[role]
+                     "algorithm": "Python 算法服务"}[role]
         if directory == ".":
             rules.append(f"- {label}位于项目根目录，服务技术约定见下文。")
         else:
@@ -145,9 +173,7 @@ def _navigation(components: dict, standards: list[str]) -> tuple[str, str, str]:
         if role == "agent":
             guide = "business-agent.md"
         elif directory == ".":
-            if role == "mcp":
-                guide = "onboarding.md"
-            elif part["template"] == "python-backend":
+            if part["template"] == "python-backend":
                 guide = "guide.md"
             else:
                 guide = "development.md"
@@ -169,17 +195,19 @@ def _documents(root: Path, manifest: dict, components: dict) -> None:
         port = components["frontend"]["ports"]["http"]
         url = f"http://localhost:{port}{project['public_path']}"
         entry = f"\n本地前端入口为 [{url}]({url})。"
-        if "agent" in components:
+        if "page" in manifest["wiring"].get("agent_entries", []):
             entry += f"登录后可打开[聊天页面]({url}chat/)。"
         entry += "\n"
     rules, constraints, index = _navigation(components, manifest["standards"])
     template = "legacy/README.md" if legacy else "project/README.md"
     subset = "backend,frontend" if ("frontend" in components and "backend" in components) else next(iter(components))
+    if is_light(manifest):
+        subset = "agent,frontend"
     _merge(root / "README.md", _template(template).format(components=rows, entry=entry, subset=subset, **project))
     _merge(root / "AGENTS.md", _template("project/AGENTS.md").format(
         name=project["name"], rules=rules, constraints=constraints))
     _merge(root / "docs/README.md", index)
-    _merge(root / "docs/STATUS.md", _status(components, project["public_path"], legacy))
+    _merge(root / "docs/STATUS.md", _status(components, project["public_path"], legacy, is_light(manifest)) + xinjing.notes(manifest))
 
 
 def _container_port(item: dict) -> int:
@@ -197,7 +225,54 @@ def _host_env_key(template: str, port_key: str) -> str | None:
     return port_key.removesuffix("PORT") + "HOST"
 
 
-def _compose(components: dict, environment: str, public_path: str = "/") -> str:
+def light_environment(manifest, production=False):
+    origins = ",".join(loopback_origins(manifest["components"]["frontend"]["ports"]["http"]))
+    return {
+        "AGENT_LIGHT_ENABLED": "true", "AGENT_AUTH_MODE": "required", "AGENT_BRIDGE_ENABLED": "false",
+        "AGENT_API_PREFIX": LIGHT_PREFIX, "AUTH__COOKIE_PATH": manifest["project"]["public_path"] + "api",
+        "AUTH__WEB_ORIGINS": "${AUTH__WEB_ORIGINS:?Set HTTPS origins}" if production else origins,
+    }
+
+
+def bridge_script(manifest, extension):
+    if is_light(manifest):
+        values = light_environment(manifest)
+        values["SERVER_PORT"] = manifest["components"]["agent"]["ports"]["http"]
+        settings = "\n".join(f"                        $overrides.{key} = '{value}'" if extension == "ps1"
+                             else f"                export {key}='{value}'" for key, value in values.items())
+        return _template(f"scripts/light.{extension}").rstrip().replace("@SETTINGS@", settings)
+    if not manifest["wiring"].get("agent_bridge"):
+        return ""
+    backend = manifest["components"]["backend"]
+    return (_template(f"scripts/bridge.{extension}").rstrip()
+            .replace("@PORT@", str(backend["ports"]["http"]))
+            .replace("@APPLICATION@", manifest["project"]["id"] + "-backend"))
+
+
+def bridge_environment(manifest, role, environment):
+    if is_light(manifest) and role == "agent":
+        values = light_environment(manifest, production=environment == "production")
+        values.update(AGENT_ID="${AGENT_ID:?Set AGENT_ID}", SERVER_PORT=contract("agent")["docker"]["container_port"])
+        if environment == "production":
+            values["POSTGRESQL_DATABASE_URL"] = "${POSTGRESQL_DATABASE_URL:?Set POSTGRESQL_DATABASE_URL}"
+        return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
+    if not manifest["wiring"].get("agent_bridge") or role not in ("agent", "backend"):
+        return ""
+    values = {"AGENT_BRIDGE_ENABLED": "true", "AGENT_BRIDGE_TOKEN": "${AGENT_BRIDGE_TOKEN:?Set AGENT_BRIDGE_TOKEN}"}
+    binding = "${AGENT_ID:?Set AGENT_ID}"
+    if role == "agent":
+        values.update(
+            AGENT_ID=binding, AGENT_AUTH_MODE="required",
+            AGENT_BRIDGE_BASE_URL="${AGENT_BRIDGE_BASE_URL:?Set trusted backend origin}",
+            AGENT_BRIDGE_COOKIE_NAME=f"app_session_{manifest['project']['id']}-backend_{environment}",
+        )
+    else:
+        values["AGENT_BRIDGE_APP_ID"] = binding
+    return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
+
+
+def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
+    components = manifest["components"]
     services = ["services:\n"]
     dev = environment == "local"
     for role, item in components.items():
@@ -207,9 +282,11 @@ def _compose(components: dict, environment: str, public_path: str = "/") -> str:
         port = item["ports"]["http"]
         context = ".." if item["dir"] == "." else f"../{item['dir']}"
 
-        if role == "agent" and (dev or any(contract(c["template"]).get("docker") is None for c in components.values())):
+        if role == "agent" and not is_light(manifest) and (
+                (dev and not manifest["wiring"].get("agent_bridge"))
+                or any(contract(c["template"]).get("docker") is None for c in components.values())):
             services.append(_template("deploy/agent.yaml").format(
-                port=port, context=context, environment=environment,
+                port=port, context=context, environment=environment, bridge=bridge_environment(manifest, role, environment),
             ))
             continue
 
@@ -256,17 +333,32 @@ def _compose(components: dict, environment: str, public_path: str = "/") -> str:
                 f"      AGENT_WORKSPACE_DIR: /service/workspace\n"
             )
             if dev:
+                block.append('      SERVER_HOST: "0.0.0.0"\n')
+                if not is_light(manifest):
+                    block.append(f'      SERVER_PORT: "{internal}"\n'
+                                 '      AGENT_LIGHT_ENABLED: "false"\n      AGENT_API_PREFIX: "/api"\n')
+            block.append(bridge_environment(manifest, role, environment))
+            block.append(xinjing.compose(manifest, role))
+            if is_light(manifest) or dev:
+                probe = LIGHT_PREFIX + "/health" if is_light(manifest) else spec["runtime"]["health_path"]
+                block.append("    healthcheck:\n"
+                             '      test: ["CMD", ".venv/bin/python", "-c", "from urllib.request import urlopen; '
+                             f"urlopen('http://127.0.0.1:{internal}{probe}', timeout=3).close()\"]\n"
+                             "      interval: 10s\n      timeout: 5s\n      retries: 5\n")
+            if dev:
+                block.append("      start_period: 30s\n")
                 block.append(f'    volumes:\n      - "{context}/.agent-workspace:/service/workspace"\n')
             else:
                 block.append("    volumes:\n      - agent_workspace:/service/workspace\n")
             block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
         elif template == "react-frontend":
             backend_item = components.get("backend")
-            api_target = (
-                f"http://backend:{_container_port(backend_item)}"
-                if backend_item
-                else "${API_PROXY_TARGET:-http://host.docker.internal:15011}"
-            )
+            if is_light(manifest):
+                api_target = f"http://agent:{_container_port(components['agent'])}"
+            elif backend_item:
+                api_target = f"http://backend:{_container_port(backend_item)}"
+            else:
+                api_target = "${API_PROXY_TARGET:-http://host.docker.internal:15011}"
             block.append(
                 f"    environment:\n"
                 f"      APP_ENV: production\n"
@@ -276,22 +368,37 @@ def _compose(components: dict, environment: str, public_path: str = "/") -> str:
             )
             if "agent" in components:
                 block.append(f'      AGENT_PROXY_TARGET: "http://agent:{_container_port(components["agent"])}"\n')
+            if dev and xinjing.owner(manifest):
+                block.append(f'    volumes:\n      - "{xinjing.DEV_MOUNT}"\n')
             deps = [dep for dep in ("backend", "agent") if dep in components]
             if deps:
                 block.append("    depends_on:\n" + "".join(f"      - {dep}\n" for dep in deps))
             block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
         else:
-            if dev:
+            if dev and template in ("java-backend", "python-backend"):
+                block.append(f"    env_file:\n      - path: {context}/.env.local\n"
+                             f"      - path: {context}/.env.local.local\n        required: false\n")
+            elif dev:
                 block.append(f"    env_file:\n      - {context}/.env.{environment}\n")
             port_key = spec.get("port_key", "SERVER_PORT")
             host_key = _host_env_key(template, port_key)
             block.append("    environment:\n")
-            if template in ("java-backend", "mcp"):
+            if template == "java-backend":
                 block.append(f"      APP_ENV: {environment}\n")
+                if "frontend" in components:
+                    block.append(f'      AUTH_COOKIE_PATH: "{public_path}api"\n')
+                    if not dev:
+                        block.append('      AUTH_WEB_ORIGINS: "${AUTH_WEB_ORIGINS}"\n')
             elif template == "python-backend":
                 block.append(f"      APP__ENV: {environment}\n")
+                if "frontend" in components:
+                    block.append(f'      AUTH__COOKIE_PATH: "{public_path}api"\n')
+                    if not dev:
+                        block.append('      AUTH__WEB_ORIGINS: "${AUTH__WEB_ORIGINS:?Set AUTH__WEB_ORIGINS}"\n')
             elif template in ("java-service", "python-service"):
                 block.append(f"      SERVICE_ENV: {environment}\n")
+            block.append(bridge_environment(manifest, role, environment))
+            block.append(xinjing.compose(manifest, role))
             if host_key:
                 block.append(f'      {host_key}: "0.0.0.0"\n')
             block.append(f'      {port_key}: "{internal}"\n')
@@ -347,9 +454,17 @@ def _scripts(root: Path, manifest: dict, components: dict) -> None:
         for action in ("check", "install", "dev"):
             name = f"{action}.{extension}"
             text = _template(f"scripts/{name}").replace("@COMPONENTS@", records)
-            write_text(root / name, text)
-    if manifest["wiring"]["agent"]:
-        write_text(root / "sync-agent-lock.cjs", _template("scripts/sync-agent-lock.cjs"))
+            enabled = "true" if manifest["wiring"].get("agent_bridge") else "false"
+            if is_light(manifest) and action == "dev":
+                enabled = "true"
+                text = text.replace("'AGENT_ID', 'AGENT_BRIDGE_TOKEN'", "'AGENT_ID', 'POSTGRESQL_DATABASE_URL'")
+                text = text.replace("AGENT_ID AGENT_BRIDGE_TOKEN", "AGENT_ID POSTGRESQL_DATABASE_URL")
+            text = text.replace("@BRIDGE_ENABLED@", ("$" if extension == "ps1" else "") + enabled)
+            if action == "dev":
+                text = text.replace("@LOGIN_OWNER@", xinjing.owner(manifest) or "")
+                for section in ("check", "start"):
+                    text = text.replace(f"@LOGIN_{section.upper()}@\n", xinjing.script(manifest, section, extension))
+            write_text(root / name, text.replace("@BRIDGE@", bridge_script(manifest, extension)))
 
 
 def render(root: Path, manifest: dict) -> None:
@@ -359,7 +474,7 @@ def render(root: Path, manifest: dict) -> None:
     _git_files(root, components)
     _documents(root, manifest, components)
     _scripts(root / "scripts", manifest, components)
-    write_text(root / "deploy/compose.yaml", _compose(components, "production", project["public_path"]))
-    write_text(root / "deploy/compose.dev.yaml", _compose(components, "local", project["public_path"]))
+    write_text(root / "deploy/compose.yaml", _compose(manifest, "production", project["public_path"]))
+    write_text(root / "deploy/compose.dev.yaml", _compose(manifest, "local", project["public_path"]))
     if "frontend" in components and components["frontend"]["template"] in LEGACY_TEMPLATES:
         write_text(root / "deploy/nginx/default.conf", _nginx(components, project["public_path"]))

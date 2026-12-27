@@ -117,7 +117,7 @@ def _load_rules(spec: dict, target_backend_tree: Path) -> tuple[list[str], list[
 
 
 def _denoise(tree: Path, role: str, spec: dict, manifest: dict) -> None:
-    service_root = _resolve_service_root(tree, spec)
+    service_root = tree / spec["source_subdir"]
     port = manifest["components"][role]["ports"]["http"]
     port_key = spec.get("port_key")
     if role == "agent":
@@ -137,14 +137,6 @@ def _is_excluded(rel: str, exclude: tuple[str, ...]) -> bool:
         if rel == item or rel.startswith(item + "/"):
             return True
     return False
-
-
-def _resolve_service_root(tree: Path, spec: dict) -> Path:
-    if spec.get("id") == "mcp":
-        backend = tree / "backend"
-        if (backend / "scripts/template.py").is_file() or (backend / "template.json").is_file():
-            return backend
-    return tree / spec["source_subdir"]
 
 
 def _scan_tree(root: Path, *, agent: bool, exclude: tuple[str, ...] = ()) -> dict[str, Path]:
@@ -174,22 +166,10 @@ def _scan_tree(root: Path, *, agent: bool, exclude: tuple[str, ...] = ()) -> dic
 def _collect_scope_maps(tree: Path, part: dict, spec: dict, *, agent: bool) -> dict[str, tuple[str, str, Path]]:
     mapping: dict[str, tuple[str, str, Path]] = {}
     exclude = tuple(spec.get("exclude", ()))
-    backend_root = _resolve_service_root(tree, spec)
+    backend_root = tree / spec["source_subdir"]
     backend_prefix = "" if part["dir"] == "." else part["dir"].rstrip("/") + "/"
     for inner, path in _scan_tree(backend_root, agent=agent, exclude=exclude).items():
         mapping[backend_prefix + inner] = ("backend", inner, path)
-    if spec.get("id") == "mcp" and backend_root != tree:
-        for name in ("docs", "examples", "CONTEXT.md", "README.md"):
-            shared_path = tree / name
-            if shared_path.is_dir():
-                for inner, path in _scan_tree(shared_path, agent=agent).items():
-                    rel = f"{name}/{inner}"
-                    if _is_excluded(rel, exclude):
-                        continue
-                    mapping.setdefault(backend_prefix + rel, ("backend", rel, path))
-            elif shared_path.is_file() and not _is_excluded(name, exclude):
-                check_path(shared_path)
-                mapping.setdefault(backend_prefix + name, ("backend", name, shared_path))
     if part.get("frontend_dir") and spec.get("frontend"):
         front_root = tree / spec["frontend"]
         front_prefix = part["frontend_dir"].rstrip("/") + "/"
@@ -219,6 +199,12 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     if part.get("frontend_dir") and spec.get("frontend"):
         paths.append(spec["frontend"])
 
+    paired = ()
+    if components.get("agent", {}).get("frontend_dir"):
+        if role == "agent":
+            paired = ("test-host/package.json",)
+        elif role == "frontend":
+            paired = ("combinations/react-agent/package.json", "combinations/react-agent/package-lock.json")
     trees, shas, source_info = resolve_revisions(
         repo_key,
         {"base": base_rev, "target": resolved_ref},
@@ -226,14 +212,14 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         work,
         mode,
         paths,
-        agent=is_agent,
+        agent=is_agent, paired=paired,
     )
     for tree in trees.values():
         _denoise(tree, role, spec, manifest)
 
     base_map = _collect_scope_maps(trees["base"], part, spec, agent=is_agent)
     target_map = _collect_scope_maps(trees["target"], part, spec, agent=is_agent)
-    protected, merge, entry_globs = _load_rules(spec, _resolve_service_root(trees["target"], spec))
+    protected, merge, entry_globs = _load_rules(spec, trees["target"] / spec["source_subdir"])
     if not protected and not merge:
         raise ValueError(
             f"模板 {part['template']} 尚未配置 upgrade 分区规则（protected/merge），"
@@ -392,6 +378,12 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
                 _record_area(scope, inner)
 
     warnings = []
+    for name in paired:
+        before, after = trees["base"] / name, trees["target"] / name
+        if (before.is_file() != after.is_file()
+                or (before.is_file() and before.read_bytes() != after.read_bytes())):
+            dependencies_changed.append(name)
+            warnings.append(f"{name} 组合依赖有变更，需人工核对宿主、助手和配对锁，不能自动同步或刷新锁。")
     if framework_overrides:
         non_overlap = sum(1 for item in framework_overrides if not item["overlaps_template_change"])
         overlap = len(framework_overrides) - non_overlap
@@ -408,7 +400,8 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         )
     if manifest["wiring"].get("agent") and role == "agent" and frontend_changed:
         front_dir = manifest["components"].get("frontend", {}).get("dir", "frontend")
-        warnings.append(f"Agent 前端模块有变更，请同步核对 {front_dir}/package.json、依赖锁及 AgentRoute.tsx 接线。")
+        entry = "AgentRoute.tsx" if "page" in manifest["wiring"]["agent_entries"] else "AgentSlot.tsx"
+        warnings.append(f"Agent 前端模块有变更，请同步核对 {front_dir}/package.json、依赖锁及 {entry} 接线。")
     if any(Path(item["path"]).name == "template.json" for item in merge_files):
         warnings.append(
             f"{role} 的模板版本（template.json）已变化，验证通过后请同步 template.json 并运行 template-finalize 更新 application.json 与项目清单。"
@@ -637,26 +630,6 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
     if role == "agent" and app_path.is_file():
         app_update = read_json(app_path)
         app_update["source"] = {**deepcopy(repo_record), "commit": normalized_commit}
-    elif role == "mcp" and app_path.is_file():
-        app_update = read_json(app_path)
-        tpl = read_json(dst / "template.json")
-        new_tpl = {"name": tpl["name"], "version": tpl["version"]}
-        repo_url = (repo_record.get("url") or "").strip().removesuffix(".git")
-        existing_tpl = app_update.get("template") if isinstance(app_update.get("template"), dict) else {}
-        existing_repo = existing_tpl.get("repository")
-        repository = (
-            repo_url if repo_url.startswith("https://")
-            else (existing_repo if isinstance(existing_repo, str) and existing_repo.startswith("https://") else None)
-        )
-        if repository:
-            new_tpl["repository"] = repository
-            new_tpl["commit"] = normalized_commit
-        app_update["template"] = new_tpl
-        demo_contract = dst / "tests/contracts/demo-tools.json"
-        if demo_contract.is_file():
-            new_manifest["components"][role]["definition_version"] = read_json(demo_contract)["definition_version"]
-        else:
-            new_manifest["components"][role].pop("definition_version", None)
     elif part["template"] in APP_TEMPLATES and app_path.is_file() and (dst / "template.json").is_file():
         app_update = read_json(app_path)
         tpl = read_json(dst / "template.json")

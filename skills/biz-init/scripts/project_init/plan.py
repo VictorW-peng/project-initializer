@@ -13,7 +13,7 @@ BASES = (
     "java-backend", "python-backend", "react-frontend",
     "java-service", "python-service", "none",
 )
-CAPABILITIES = ("agent", "algorithm", "mcp")
+CAPABILITIES = ("agent", "algorithm")
 SERVICES_DIR = "services"
 DEFAULT_PORTS = {
     "frontend": 15010,
@@ -23,15 +23,20 @@ DEFAULT_PORTS = {
     "python-service": 15014,
     "algorithm": 15015,
     "agent": 15016,
-    "mcp": 15017,
 }
-START_ORDER = ("mcp", "algorithm", "backend", "agent", "frontend")
+LIGHT_PREFIX = "/api/agent"
+START_ORDER = ("algorithm", "backend", "agent", "frontend")
 MANIFEST = "project-manifest.json"
-AGENT_LOCK = {"dependency": "react-markdown", "version": "10.1.0"}
+AGENT_ENTRIES = ("drawer", "page", "panel", "widget", "api")
 ID = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
 LEGACY_ID = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 COMMIT_SHA = r"[0-9a-f]{40}|[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+
+
+def loopback_origins(port: int) -> tuple[str, str]:
+    suffix = "" if port == 80 else f":{port}"
+    return f"http://127.0.0.1{suffix}", f"http://localhost{suffix}"
 
 
 def derive_id(name: str, target: Path) -> str | None:
@@ -96,7 +101,7 @@ def project_plan(target: Path, name: str, base: str | None = None, capabilities=
                  version="0.1.0", layout="monorepo", public_path=None, ports=None,
                  source_mode="local", *, frontend: str | None = None, backend: str | None = None,
                  services_dir: str = SERVICES_DIR, legacy_base: str | None = None,
-                 legacy_id: bool = False) -> dict:
+                 legacy_id: bool = False, agent_entries=None, login_mode="local") -> dict:
     if not isinstance(name, str) or not name.strip() or not name.isprintable():
         raise ValueError("请提供有效的 --name")
     if project_id is None:
@@ -109,10 +114,12 @@ def project_plan(target: Path, name: str, base: str | None = None, capabilities=
     if layout not in ("flat", "monorepo") or source_mode not in ("local", "git"):
         raise ValueError("底座、布局或模板源模式无效")
     if not isinstance(capabilities, (tuple, list)) or any(c not in CAPABILITIES for c in capabilities):
-        raise ValueError("能力必须为 agent、algorithm、mcp 的列表")
+        raise ValueError("能力必须为 agent、algorithm 的列表")
     if len(set(capabilities)) != len(capabilities):
         raise ValueError("不能重复选择同一能力")
     roles = _resolve_roles(base, frontend, backend, capabilities, legacy_base)
+    if roles.get("backend") == "python-backend" and len(project_id + "-backend") > 128:
+        raise ValueError("Python 应用 --project-id 最多 120 个字符，追加 -backend 后 APP__SERVICE_NAME 最多 128 个字符")
     web = "frontend" in roles
     if not web and public_path is not None:
         raise ValueError("无前端不能传入 --public-path")
@@ -121,7 +128,7 @@ def project_plan(target: Path, name: str, base: str | None = None, capabilities=
         raise ValueError("--public-path 应为 / 或 /tools/ 等合法绝对路径")
     path = path.rstrip("/") + "/"
     if layout == "flat" and (len(roles) != 1 or "frontend" in roles or "algorithm" in roles):
-        raise ValueError("flat 仅允许单一无前端服务（java-backend、python-backend、java-service、python-service、agent 或 mcp）")
+        raise ValueError("flat 仅允许单一无前端服务（java-backend、python-backend、java-service、python-service、agent）")
     if ports is None:
         ports = {}
     if not isinstance(ports, dict) or ports.keys() - roles.keys():
@@ -139,16 +146,52 @@ def project_plan(target: Path, name: str, base: str | None = None, capabilities=
         components[role] = {"template": template, "dir": comp_dir,
                             "ports": {"http": port}, "source_commit": None}
     wired = web and "agent" in roles
-    if wired:
-        components["agent"]["frontend_dir"] = f"{components['frontend']['dir']}/src/modules/agent"
+    wiring = {"agent": wired}
+    if roles.get("frontend") == "react-frontend" and roles.get("backend") in ("java-backend", "python-backend"):
+        wiring["application"] = {"session_owner": "backend", "entry": "business", "api_target": "backend"}
+    if "agent" not in roles:
+        if agent_entries is not None:
+            raise ValueError("--agent-entry 需要选择 agent")
+    else:
+        application = roles.get("backend") in ("java-backend", "python-backend")
+        if agent_entries is None:
+            agent_entries = ["drawer" if application else "page"] if web else ["api"]
+        if (not isinstance(agent_entries, list) or not agent_entries
+                or any(e not in AGENT_ENTRIES for e in agent_entries)
+                or len(set(agent_entries)) != len(agent_entries)):
+            raise ValueError("agent_entries 必须是非空且不重复的入口列表")
+        if "api" in agent_entries and len(agent_entries) != 1:
+            raise ValueError("仅 API 与网页入口互斥")
+        if "api" not in agent_entries:
+            if not web:
+                raise ValueError("聊天入口需要 React 前端")
+            components["agent"]["frontend_dir"] = f"{components['frontend']['dir']}/src/modules/agent"
+        wiring["agent_entries"] = agent_entries
+        if application:
+            wiring["agent_bridge"] = "backend"
+        elif roles.get("frontend") == "react-frontend" and "backend" not in roles:
+            entry = "chat" if agent_entries == ["page"] else "business"
+            wiring["application"] = {"session_owner": "agent", "api_target": "agent", "entry": entry}
+        if wired:
+            wiring["agent_proxy"] = "agent"
+    if login_mode not in ("local", "xinjing"):
+        raise ValueError("--login-mode 仅支持 local 或 xinjing")
+    if login_mode == "xinjing":
+        if "application" not in wiring:
+            raise ValueError("--login-mode xinjing 需要 React 与唯一的应用会话服务")
+        wiring["application"]["login_mode"] = login_mode
     return {
         "schema_version": 1,
         "initializer": {"created_version": __version__, "current_version": __version__},
         "project": {"id": project_id, "name": name.strip(), "version": version,
                     "layout": layout, "public_path": path},
         "sources": {"mode": source_mode, "repos": {}},
-        "components": components, "standards": sorted(standards), "wiring": {"agent": wired},
+        "components": components, "standards": sorted(standards), "wiring": wiring,
     }
+
+
+def is_light(manifest: dict) -> bool:
+    return manifest["wiring"].get("application", {}).get("session_owner") == "agent"
 
 
 def runtime_records(manifest: dict):
@@ -161,7 +204,7 @@ def runtime_records(manifest: dict):
         runtime = contract(template)["runtime"]
         if template in LEGACY_TEMPLATES:
             runtime = runtime[role]
-        health = runtime["health_path"]
+        health = LIGHT_PREFIX + "/health" if role == "agent" and is_light(manifest) else runtime["health_path"]
         if role == "frontend":
             health = manifest["project"]["public_path"].rstrip("/") + health
         if not re.fullmatch(r"/[A-Za-z0-9_./-]*", health):
@@ -169,7 +212,11 @@ def runtime_records(manifest: dict):
         yield role, part["dir"], template, part["ports"]["http"], health
 
 
-def replan(old: dict, extra=None, port=None) -> dict:
+def replan(old: dict, extra=None, port=None, agent_entries=None) -> dict:
+    if extra != "agent" and agent_entries is not None:
+        raise ValueError("--agent-entry 仅能用于追加 agent")
+    if extra != "agent":
+        agent_entries = old["wiring"].get("agent_entries")
     p, parts = old["project"], old["components"]
     backend_tpl = parts["backend"]["template"] if "backend" in parts else "none"
     frontend_tpl = parts["frontend"]["template"] if "frontend" in parts else "none"
@@ -193,7 +240,8 @@ def replan(old: dict, extra=None, port=None) -> dict:
     plan = project_plan(
         Path("."), p["name"], None, caps, p["id"], p["version"], p["layout"],
         p["public_path"] if "frontend" in parts else None, ports,
-        old["sources"]["mode"], services_dir=services_dir, legacy_id=True, **kwargs,
+        old["sources"]["mode"], services_dir=services_dir, legacy_id=True, agent_entries=agent_entries,
+        login_mode=old["wiring"].get("application", {}).get("login_mode", "local"), **kwargs,
     )
     # Replanning an existing project must never upgrade its generated assets.
     if "initializer" not in old:
@@ -205,8 +253,6 @@ def replan(old: dict, extra=None, port=None) -> dict:
         if not re.fullmatch(VERSION, info.get("created_version", "")):
             raise ValueError("无效的 initializer.created_version")
         plan["initializer"] = info.copy()
-        if old["wiring"].get("agent") and "agent_lock" in old["wiring"]:
-            plan["wiring"]["agent_lock"] = AGENT_LOCK.copy()
     return plan
 
 

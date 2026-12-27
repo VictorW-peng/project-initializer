@@ -58,13 +58,22 @@ unified_entry() {
 check_service() {
     local kind=${templates[$role]} tool file key receipt rc=0 entry
     local files=(install.sh start.sh stop.sh) tools=(setsid)
+    if @BRIDGE_ENABLED@ && [[ $role == backend || $role == agent ]]; then
+        for key in AGENT_ID AGENT_BRIDGE_TOKEN; do
+            [[ ${!key-} =~ [^[:space:]] ]] || echo "[WARN] $role configure $key in process environment"
+        done
+    fi
     entry=$(unified_entry)
     if [[ -n $entry ]]; then files=("$entry"); fi
     if [[ $role == agent ]]; then files+=(.env.example); else files+=(.env.local); fi
     if [[ $role == frontend ]]; then
         files+=(package.json package-lock.json .npmrc)
         tools+=(node npm)
-        receipt=node_modules/.frontend-lock.sha256
+        if [[ $kind == react-frontend ]]; then
+            receipt=node_modules/.linux-dependencies
+        else
+            receipt=node_modules/.frontend-lock.sha256
+        fi
     elif [[ $kind == java-* ]]; then
         files+=(pom.xml)
         tools+=(java javac mvn)
@@ -94,11 +103,11 @@ check_service() {
                     configured "$key" .env.local || echo "[WARN] $role configure $key in private .env.local or process environment"
                 done ;;
             python-backend|python-react)
-                configured DATABASE__URL .env.local || echo "[WARN] $role configure DATABASE__URL for local" ;;
+                configured DATABASE__URL .env.local.local .env.local || echo "[WARN] $role configure DATABASE__URL for local" ;;
             python-service) receipt=${SERVICE_VENV:-.venv}/.service-mode ;;
         esac
     fi
-    case "$kind" in agent|mcp|*-service|*-backend) tools+=(flock curl) ;; esac
+    case "$kind" in agent|*-service|*-backend|react-frontend) tools+=(flock curl) ;; esac
     for file in "${files[@]}"; do
         if [[ ! -f $file ]]; then echo "[FAIL] $role restore $file"; rc=1; fi
     done
@@ -128,7 +137,7 @@ status_service() {
     entry=$(unified_entry)
     if [[ -n $entry ]]; then
         native=$(timeout 3 bash "./$entry" status 2>/dev/null) || rc=$?
-        if [[ $rc -eq 3 || $native == Stopped ]]; then
+        if [[ $rc -eq 3 || $native == Stopped || ( $rc -eq 0 && $native == 'Service is stopped.' ) ]]; then
             state=Stopped
         elif code=$(curl -q --noproxy '*' --max-time 2 -s -o /dev/null -w '%{http_code}' \
             "http://127.0.0.1:$port${paths[$role]}" 2>/dev/null); then
@@ -145,21 +154,24 @@ status_service() {
 
 run_service() (
     local entry
+    if [[ $role != '@LOGIN_OWNER@' ]]; then
+        unset AUTH_LOGIN_MODE "${!XJ_@}"
+    fi
     cd "$root/${dirs[$role]}" || return 1
     entry=$(unified_entry)
+@LOGIN_CHECK@
     case "$action" in
         check) check_service ;;
         status) status_service ;;
         start)
+@BRIDGE@
+@LOGIN_START@
             if [[ -n $entry ]]; then bash "./$entry" start "$environment"
             else bash ./start.sh "$environment"; fi ;;
         stop)
             if [[ -n $entry ]]; then bash "./$entry" stop
             else bash ./stop.sh; fi ;;
         install)
-            if [[ $role == frontend && -n ${dirs[agent]-} ]]; then
-                node "$root/scripts/sync-agent-lock.cjs" || return 1
-            fi
             if [[ -n $entry ]]; then
                 if [[ ${templates[$role]} == python-service ]]; then bash "./$entry" install http
                 else bash "./$entry" install; fi

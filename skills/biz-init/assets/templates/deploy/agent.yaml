@@ -9,7 +9,7 @@
         required: false
     environment:
       APP_ENV: {environment}
-      AGENT_WORKSPACE_DIR: /service/workspace
+{bridge}      AGENT_WORKSPACE_DIR: /service/workspace
     volumes:
       - "{context}/.agent-workspace:/service/workspace"
     ports:

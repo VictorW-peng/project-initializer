@@ -1,4 +1,4 @@
-"""Offline export checks against the sibling app-project-templates checkout."""
+"""Offline export checks against the configured committed app templates."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import tomllib
@@ -8,25 +8,26 @@ import xml.etree.ElementTree as ET
 from project_init.common import ENVIRONMENTS, read_json, read_text
 from project_init.exporters.manifest_exporter import export_component
 from project_init.plan import project_plan
+from project_init.source import snapshot
+from template_sources import require_repo
 
 
-APP = Path(__file__).resolve().parents[2] / "app-project-templates"
-
-
-@unittest.skipUnless(APP.is_dir(), "需要同级目录 app-project-templates")
 class BaseExportTests(unittest.TestCase):
     def export(self, base=None, *, frontend=None, backend=None, **options):
         work = TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        root = Path(work.name)
+        root = Path(work.name) / "project"
+        self.source = root.parent / "app"
         plan = project_plan(
             root, "示例 <A&B>", base, project_id="demo-app", version="2.1.3",
             frontend=frontend, backend=backend, **options,
         )
+        snapshot(require_repo("app"), "HEAD", self.source,
+                 sorted({p["template"] + "-template" for p in plan["components"].values()}))
         for role in ("frontend", "backend", "algorithm"):
             if role in plan["components"]:
                 plan["components"][role]["source_commit"] = "a" * 40
-                export_component(root, APP, plan, role)
+                export_component(root, self.source, plan, role)
         return root
 
     def test_python_web_swaps_ports_and_keeps_the_dependency_graph(self):
@@ -42,7 +43,7 @@ class BaseExportTests(unittest.TestCase):
         self.assertEqual(front_app["template_dir"], "react-frontend-template")
         self.assertEqual(front_app["baseline"]["commit"], "a" * 40)
         lock = read_json(front / "package-lock.json")
-        before = read_json(APP / "react-frontend-template/package-lock.json")
+        before = read_json(self.source / "react-frontend-template/package-lock.json")
         self.assertEqual(lock["name"], "demo-app-frontend")
         self.assertEqual(lock["packages"][""].get("name"), lock["name"])
         self.assertEqual(lock["packages"][""]["version"], "2.1.3")
@@ -89,6 +90,24 @@ class BaseExportTests(unittest.TestCase):
             self.assertEqual(read_json(service / "application.json")["name"], name)
             self.assertTrue((service / "tests/test_packaging.py").is_file())
 
+    def test_python_web_container_and_lock(self):
+        root = self.export("python-react", public_path="/tools/", ports={"frontend": 80, "backend": 15212})
+        src = self.source / "python-backend-template"
+        dst = root / "services/backend"
+        before = tomllib.loads(read_text(src / "uv.lock"))
+        virtual, = [entry for entry in before["package"] if entry["source"] == {"virtual": "."}]
+        virtual.update(name="demo-app-backend", version="2.1.3")
+        self.assertEqual(tomllib.loads(read_text(dst / "uv.lock")), before)
+        with self.subTest("docker"):
+            self.assertEqual(read_text(dst / "Dockerfile"), read_text(src / "Dockerfile"))
+        compose = read_text(dst / "compose.yaml")
+        self.assertIn('SERVER__PORT: "15012"', compose)
+        self.assertIn("127.0.0.1:15212:15012", compose)
+        self.assertEqual(sum(line.strip().startswith("AUTH__WEB_ORIGINS:") for line in compose.splitlines()), 1)
+        self.assertIn("AUTH__WEB_ORIGINS=http://127.0.0.1,http://localhost",
+                      read_text(dst / ".env.local").splitlines())
+        self.assertIn('"service_name": "demo-app-backend"', read_text(dst / "scripts/export_openapi.py"))
+
     def test_java_web_keeps_reactor_parents_and_rewrites_dockerfile(self):
         root = self.export("java-react", ports={"backend": 15211, "frontend": 15210})
         dest = root / "services/backend"
@@ -98,7 +117,7 @@ class BaseExportTests(unittest.TestCase):
         self.assertNotIn("project-guide.md", read_text(dest / "docs/README.md"))
         self.assertIn("demo-app-backend.jar", read_text(dest / "docs/README.md"))
         self.assertIn("demo-app-backend.jar", read_text(dest / "Dockerfile"))
-        self.assertIn("15211", read_text(dest / "Dockerfile"))
+        self.assertIn("app-server/target/demo-app-backend.jar", read_text(dest / "scripts/linux/toolchain.sh"))
         self.assertIn("demo-app-backend.jar", read_text(dest / "scripts/linux/project.sh"))
         self.assertIn("demo-app-backend.jar", read_text(dest / "scripts/windows/project.ps1"))
         parent = ET.parse(dest / "pom.xml").findtext("{*}artifactId")
@@ -113,6 +132,24 @@ class BaseExportTests(unittest.TestCase):
             lines = read_text(dest / f".env.{environment}").splitlines()
             self.assertIn("PYTHON_SERVICE_ENABLED=false", lines)
             self.assertIn("SERVER_PORT=15211", lines)
+
+    def test_web_container_ports_are_independent_of_host_ports(self):
+        for front, back in ((15010, 15011), (15210, 15211), (15011, 15010)):
+            root = self.export("java-react", ports={"frontend": front, "backend": back})
+            for role, template, host, internal in (
+                ("frontend", "react-frontend-template", front, 15010),
+                ("backend", "java-backend-template", back, 15011),
+            ):
+                with self.subTest(role=role, host=host):
+                    dst = root / "services" / role
+                    expected = read_text(self.source / template / "Dockerfile").replace(
+                        "app-server/target/java-backend-template.jar", "app-server/target/demo-app-backend.jar")
+                    self.assertEqual(read_text(dst / "Dockerfile"), expected)
+                    compose = read_text(self.source / template / "compose.yaml").replace(
+                        f"127.0.0.1:{internal}:{internal}", f"127.0.0.1:{host}:{internal}")
+                    if role == "frontend":
+                        compose = compose.replace("host.docker.internal:15011", f"host.docker.internal:{back}")
+                    self.assertEqual(read_text(dst / "compose.yaml"), compose)
 
     def test_flat_java_service_preserves_script_and_test_layout(self):
         root = self.export("java-service", layout="flat")

@@ -30,4 +30,4 @@
 
 ## 部署
 
-开发环境和生产环境分别使用 [compose.dev.yaml](deploy/compose.dev.yaml) 和 [compose.yaml](deploy/compose.yaml)，两份配置独立使用。请按待办事项准备镜像与运行配置，端口默认只绑定宿主机回环地址。
+本机开发使用上面的原生脚本。部署前请先核对[集成待办](docs/STATUS.md)中的镜像限制和运行配置。[开发编排](deploy/compose.dev.yaml)与[生产编排](deploy/compose.yaml)分别提供，端口默认只绑定宿主机回环地址。

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 
+from ..plan import is_light
 from ..common import contract, copy_tree, read_text, resource, set_env, write_json, write_text
 
 
@@ -23,7 +24,18 @@ def export_agent(root: Path, source: Path, manifest: dict) -> None:
         renderer = (f"| 定制工具结果展示 | 在[前端渲染器]({renderer_path})"
                     "注册展示函数，核对可见字段和默认展示。 |")
     guide = read_text(resource("templates/project/business-agent.md"))
-    write_text(dst / "docs/business-agent.md", guide.format(renderer=renderer))
+    if is_light(manifest):
+        startup = ("本服务负责登录、成员管理和助手。按[首次部署](../app/business/light/README.md)完成数据库与首管准备，"
+                   "注入 AGENT_ID 并从项目根脚本启动，保留 /api/agent/ 路径，检查 GET /api/agent/health。"
+                   "应用接口由 scripts/export_application.py 单独导出。")
+    elif manifest["wiring"].get("agent_bridge"):
+        startup = ("按根目录 `docs/STATUS.md` 通过部署环境提供 `AGENT_ID` 和 `AGENT_BRIDGE_TOKEN`，"
+                   "由根 `scripts/dev` 入口启动。示例文件保留开发默认值，单独启动服务不会注入正式绑定。"
+                   "应用和助手必须处于同一环境，通过正式访问策略核验每次登录。")
+    else:
+        startup = ("使用服务脚本安装依赖并启动本地环境。访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。"
+                   "开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。")
+    write_text(dst / "docs/business-agent.md", guide.format(renderer=renderer, startup=startup))
     rules = dst / "AGENTS.md"
     write_text(rules, read_text(rules).rstrip() + "\n\n业务扩展见[智能体开发指南](docs/business-agent.md)。\n")
     set_env(dst / ".env.example", {"SERVER_PORT": part["ports"]["http"]})

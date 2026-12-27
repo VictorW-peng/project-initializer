@@ -4,8 +4,10 @@ from pathlib import Path
 import re
 
 from ..common import (
-    ENVIRONMENTS, contract, copy_tree, read_json, read_text, set_env, write_json, write_text,
+    ENVIRONMENTS, contract, copy_tree, python_project_identity, read_json, read_text, set_env, write_json, write_text,
 )
+from ..frontend import named_pair, read_package
+from ..plan import loopback_origins
 from .app_docs import frontend_docs, java_backend_docs, python_backend_docs, service_docs
 
 
@@ -72,7 +74,7 @@ def _python_package(dest: Path, old: str, name: str, version: str) -> None:
     )
 
 
-def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict) -> None:
+def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict, pair=None) -> None:
     project = manifest["project"]
     component = manifest["components"]["frontend"]
     port = component["ports"]["http"]
@@ -82,13 +84,8 @@ def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict) -
 
     identity = {key: project[key] for key in ("id", "name", "version")}
     package_name = f"{identity['id']}-frontend"
-    package = {"name": package_name, "version": identity["version"]}
-    metadata = read_json(dest / "package.json")
-    metadata.update(package, description=identity["name"])
+    metadata, lock = named_pair(pair or read_package(dest), project)
     write_json(dest / "package.json", metadata)
-    lock = read_json(dest / "package-lock.json")
-    lock.update(package)
-    lock["packages"][""].update(package)
     write_json(dest / "package-lock.json", lock)
 
     integration = dest / "public/integration/manifest.json"
@@ -98,16 +95,16 @@ def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict) -
     write_json(integration, config)
 
     runtime_files = [dest / f"runtime-config/runtime-config.{env}.json" for env in ENVIRONMENTS]
-    for path in [dest / "public/runtime-config.json", *runtime_files]:
-        if not path.is_file():
-            continue
+    public_config = dest / "public/runtime-config.json"
+    if public_config.is_file():
+        runtime_files.append(public_config)
+    for path in runtime_files:
         runtime = read_json(path)
         runtime["app"].update(identity)
         if port != old_port:
             origins = runtime["platform"]["postMessageOriginAllowlist"]
-            runtime["platform"]["postMessageOriginAllowlist"] = [
-                origin.replace(f":{old_port}", f":{port}") for origin in origins
-            ]
+            changed = dict(zip(loopback_origins(old_port), loopback_origins(port)))
+            runtime["platform"]["postMessageOriginAllowlist"] = [changed.get(origin, origin) for origin in origins]
         write_json(path, runtime)
 
     for test in ("app", "deployment-paths"):
@@ -122,8 +119,12 @@ def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict) -
         port_map[15011] = backend_port
     if port_map:
         for file in ("vite.config.ts", "docs/guide.md", "README.md", "tests/readme.test.mjs",
-                     "tests/tool-config.test.mjs", "scripts/windows/project.ps1", "Dockerfile", "compose.yaml"):
+                     "tests/tool-config.test.mjs", "scripts/windows/project.ps1"):
             _ports(dest / file, port_map)
+        _edit(dest / "compose.yaml", {
+            f"127.0.0.1:{old_port}:{old_port}": f"127.0.0.1:{port}:{old_port}",
+            "host.docker.internal:15011": f"host.docker.internal:{backend_port}",
+        })
 
     base = project["public_path"]
     if base != "/":
@@ -173,25 +174,30 @@ def _export_java_backend(root: Path, dest: Path, spec: dict, manifest: dict) -> 
         "REDIS_KEY_PREFIX:java-backend-template:": f"REDIS_KEY_PREFIX:{name}:",
     })
     _sub(app_yml, r"(?m)^  version: [^\r\n]+", f"  version: {version}")
-    for script in ("Dockerfile", "scripts/linux/project.sh", "scripts/windows/project.ps1"):
-        if (dest / script).is_file():
-            _edit(dest / script, {"app-server/target/java-backend-template.jar": f"app-server/target/{name}.jar"})
+    for script in ("Dockerfile", "scripts/linux/project.sh", "scripts/linux/toolchain.sh", "scripts/windows/project.ps1"):
+        _edit(dest / script, {"app-server/target/java-backend-template.jar": f"app-server/target/{name}.jar"})
 
     port_map = {old_port: port} if port != old_port else {}
     if port_map:
-        for file in ("app-server/src/main/resources/application.yml", "Dockerfile", "compose.yaml",
-                     "README.md", "AGENTS.md"):
+        _edit(dest / "compose.yaml", {f"127.0.0.1:{old_port}:{old_port}": f"127.0.0.1:{port}:{old_port}"})
+        for file in ("app-server/src/main/resources/application.yml", "README.md", "AGENTS.md"):
             _ports(dest / file, port_map)
 
     for env in ENVIRONMENTS:
         path = dest / f".env.{env}"
         if port_map:
             _ports(path, port_map)
-        set_env(path, {
+        values = {
             "SERVER_PORT": port,
             "PYTHON_SERVICE_ENABLED": "false",
             "REDIS_KEY_PREFIX": f"{name}:{env}:",
-        })
+        }
+        if "application" in manifest["wiring"]:
+            web_port = manifest["components"]["frontend"]["ports"]["http"]
+            values["AUTH_COOKIE_PATH"] = project["public_path"] + "api"
+            if env in ("local", "test"):
+                values["AUTH_WEB_ORIGINS"] = ",".join(loopback_origins(web_port))
+        set_env(path, values)
 
     java_backend_docs(root, dest, name)
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
@@ -208,6 +214,7 @@ def _export_python_backend(root: Path, dest: Path, spec: dict, manifest: dict) -
     if namespace[0].isdigit():
         namespace = "app_" + namespace
 
+    python_project_identity(dest)
     _python_package(dest, "python-backend-template", name, version)
     for folder in ("core", "observability"):
         cfg = dest / f"src/app/{folder}/config.py"
@@ -233,22 +240,35 @@ def _export_python_backend(root: Path, dest: Path, spec: dict, manifest: dict) -
 
     port_map = {old_port: port} if port != old_port else {}
     if port_map:
-        for file in ("src/app/core/config.py", "tests/unit/test_config.py", "Dockerfile",
-                     "compose.yaml", "README.md", "AGENTS.md"):
+        _edit(dest / "compose.yaml", {f"127.0.0.1:{old_port}:{old_port}": f"127.0.0.1:{port}:{old_port}"})
+        for file in ("src/app/core/config.py", "tests/unit/test_config.py", "README.md", "AGENTS.md"):
             _ports(dest / file, port_map)
+
+    application = "application" in manifest["wiring"]
+    if application:
+        compose = dest / "compose.yaml"
+        if not re.search(r"(?m)^ +AUTH__WEB_ORIGINS:", read_text(compose)):
+            _edit(compose, {"APP__ENV: production": "APP__ENV: production\n"
+                            '      AUTH__WEB_ORIGINS: "${AUTH__WEB_ORIGINS:?Set AUTH__WEB_ORIGINS}"'})
 
     for env in ENVIRONMENTS:
         path = dest / f".env.{env}"
         if port_map:
             _ports(path, port_map)
-        set_env(path, {
+        values = {
             "SERVER__PORT": port,
             "APP__SERVICE_NAME": name,
             "APP__SERVICE_VERSION": version,
             "OBSERVABILITY__SERVICE_NAME": name,
             "OBSERVABILITY__SERVICE_VERSION": version,
             "OBSERVABILITY__METRICS_NAMESPACE": namespace,
-        })
+        }
+        if application:
+            values["AUTH__COOKIE_PATH"] = project["public_path"] + "api"
+            if env in ("local", "test"):
+                web_port = manifest["components"]["frontend"]["ports"]["http"]
+                values["AUTH__WEB_ORIGINS"] = ",".join(loopback_origins(web_port))
+        set_env(path, values)
 
     python_backend_docs(root, dest, name)
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
@@ -323,7 +343,7 @@ def _export_python_service(root: Path, dest: Path, spec: dict, manifest: dict, r
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
 
 
-def export_component(root: Path, source: Path, manifest: dict, role: str) -> None:
+def export_component(root: Path, source: Path, manifest: dict, role: str, *, pair=None) -> None:
     component = manifest["components"][role]
     spec = contract(component["template"])
     template = spec["id"]
@@ -333,7 +353,7 @@ def export_component(root: Path, source: Path, manifest: dict, role: str) -> Non
     copy_tree(src_root, dest, spec.get("include"), exclude=exclude)
 
     if template == "react-frontend":
-        _export_react_frontend(root, dest, spec, manifest)
+        _export_react_frontend(root, dest, spec, manifest, pair)
     elif template == "java-backend":
         _export_java_backend(root, dest, spec, manifest)
     elif template == "python-backend":

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import tomllib
 
 PACKAGE = Path(__file__).resolve().parent
 SKILL_ROOT = PACKAGE.parents[1]
@@ -36,6 +37,20 @@ def write_text(path: Path, text: str) -> None:
         path.write_bytes(content)
 
 
+def python_project_identity(directory: Path) -> tuple[str, str]:
+    """Check the virtual application root before naming a project and during doctor."""
+    try:
+        project = tomllib.loads(read_text(directory / "pyproject.toml"))["project"]
+        packages = tomllib.loads(read_text(directory / "uv.lock"))["package"]
+        root, = (pkg for pkg in packages if pkg.get("source") == {"virtual": "."})
+        name, version = project["name"], project["version"]
+        if (root["name"], root["version"]) != (name, version):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{directory.name}/pyproject.toml 与 uv.lock 需包含一致的虚拟根项目名与版本") from exc
+    return name, version
+
+
 def read_json(path: Path) -> dict:
     obj = json.loads(read_text(path))
     if not isinstance(obj, dict):
@@ -51,7 +66,7 @@ LEGACY_TEMPLATES = ("java-react", "python-react")
 APP_TEMPLATES = (
     "react-frontend", "java-backend", "python-backend", "java-service", "python-service",
 )
-TEMPLATES = (*APP_TEMPLATES, "agent", "mcp", *LEGACY_TEMPLATES)
+TEMPLATES = (*APP_TEMPLATES, "agent", *LEGACY_TEMPLATES)
 
 
 def contract(template: str) -> dict:

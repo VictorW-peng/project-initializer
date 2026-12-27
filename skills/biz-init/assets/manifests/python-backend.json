@@ -1,7 +1,7 @@
 {
   "id": "python-backend",
   "runtime": {"health_path": "/health/readiness"},
-  "docker": {"dockerfile": "Dockerfile", "container_port": 15012},
+  "docker": {"dockerfile": "Dockerfile", "target": "development", "container_port": 15012},
   "source_repo": "app",
   "source_subdir": "python-backend-template",
   "exclude": ["tests-template", "docs/docs/template-initialization.md"],

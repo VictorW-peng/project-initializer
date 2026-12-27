@@ -71,8 +71,15 @@ function Get-UnifiedEntry {
 
 function Test-Component($Item) {
     $role = $Item.Role
+    if (@BRIDGE_ENABLED@ -and $role -in @('backend','agent')) {
+        foreach ($key in 'AGENT_ID', 'AGENT_BRIDGE_TOKEN') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($key))) {
+                Write-Output "[WARN] $role configure $key in process environment"
+            }
+        }
+    }
     $entry = Get-UnifiedEntry
-    $files = if ($entry) { @($entry) } else { @('windows/install.ps1', 'windows/start.ps1', 'windows/stop.ps1') }
+    [string[]]$files = if ($entry) { $entry } else { 'windows/install.ps1', 'windows/start.ps1', 'windows/stop.ps1' }
     if ($role -eq 'agent') {
         $files += '.env.example'
         Test-LocalSettings @('OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL') '.env.local'
@@ -80,7 +87,7 @@ function Test-Component($Item) {
     if ($role -eq 'backend' -and $Item.Template -in @('java-backend', 'python-backend', 'java-react', 'python-react')) {
         if ($Item.Template -in @('java-backend', 'java-react')) {
             Test-LocalSettings @('DATABASE_URL', 'DATABASE_USERNAME', 'DATABASE_PASSWORD', 'TOKEN_SECRET') @('.env.local', '.env.local.local')
-        } else { Test-LocalSettings 'DATABASE__URL' '.env.local' }
+        } else { Test-LocalSettings 'DATABASE__URL' @('.env.local', '.env.local.local') }
         Write-Output '[NOT CHECKED] Confirm database and external dependencies before starting.'
     }
     $tools = @()
@@ -96,7 +103,7 @@ function Test-Component($Item) {
     } else {
         $files += 'pyproject.toml', 'uv.lock'
         $tools = @('uv.exe')
-        $venv = if ($entry -and $Item.Template -in @('agent', 'mcp')) { '.venv' } else { '.venv-windows' }
+        $venv = if ($entry -and $Item.Template -eq 'agent') { '.venv' } else { '.venv-windows' }
         if ($Item.Template -eq 'python-service' -and $env:SERVICE_VENV) { $venv = $env:SERVICE_VENV }
         $receipt = Join-Path $venv 'Scripts/python.exe'
         if (-not (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -144,8 +151,14 @@ function Get-ServiceHealth($Item) {
             $task = $probe.BeginInvoke()
             if ($task.AsyncWaitHandle.WaitOne(3000)) {
                 $res = $probe.EndInvoke($task) | Select-Object -Last 1
-                if ($res -and (($entry -and $res.Code -eq 3) -or (-not $probe.HadErrors -and $res.Out -contains 'Stopped'))) {
-                    return 'Stopped'
+                if ($res -and $entry -and $res.Code -eq 3) { return 'Stopped' }
+                if ($res -and -not $probe.HadErrors) {
+                    if ($res.Out -contains 'Stopped') { return 'Stopped' }
+                    # A pure PowerShell status script may leave LASTEXITCODE unset.
+                    if ($entry -and ($null -eq $res.Code -or $res.Code -eq 0) -and
+                        @($res.Out).Count -eq 1 -and $res.Out -ccontains 'Windows service is stopped.') {
+                        return 'Stopped'
+                    }
                 }
             } else { $probe.Stop() }
         } finally { $probe.Dispose() }
@@ -174,27 +187,45 @@ foreach ($item in $selected) {
     $role = $item.Role
     $directory = Join-Path $projectRoot $item.Dir
     Write-Output "[$role] $Action"
+    $private:loginSaved = @{}
     try {
+        if ($role -ne '@LOGIN_OWNER@') {
+            foreach ($key in @('AUTH_LOGIN_MODE') + @(Get-ChildItem Env:XJ_* -Name)) {
+                if (Test-Path -LiteralPath "Env:$key") {
+                    $loginSaved[$key] = [Environment]::GetEnvironmentVariable($key)
+                    Remove-Item -LiteralPath "Env:$key"
+                }
+            }
+        }
         Push-Location -LiteralPath $directory
         try {
             $entry = Get-UnifiedEntry
             $global:LASTEXITCODE = 0
+@LOGIN_CHECK@
             switch ($Action) {
                 'check' { Test-Component $item }
                 'status' { Write-Output "$role $($item.Port) $(Get-ServiceHealth $item)" }
                 'start' {
-                    if ($entry) { & ".\$entry" start $Environment } else { & .\windows\start.ps1 -Environment $Environment }
-                    if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw 'Native start failed.' }
+                    $overrides = @{}
+@BRIDGE@
+@LOGIN_START@
+                    $saved = @{}
+                    try {
+                        foreach ($key in $overrides.Keys) {
+                            $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+                            [Environment]::SetEnvironmentVariable($key, $overrides[$key])
+                        }
+                        if ($entry) { & ".\$entry" start $Environment } else { & .\windows\start.ps1 -Environment $Environment }
+                        if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw 'Native start failed.' }
+                    } finally {
+                        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+                    }
                 }
                 'stop' {
                     if ($entry) { & ".\$entry" stop } else { & .\windows\stop.ps1 }
                     if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw 'Native stop failed.' }
                 }
                 'install' {
-                    if ($role -eq 'frontend' -and 'agent' -in $components.Role) {
-                        & node.exe (Join-Path $PSScriptRoot 'sync-agent-lock.cjs')
-                        if ($LASTEXITCODE -ne 0) { throw 'Frontend lock synchronization failed.' }
-                    }
                     if ($entry) {
                         if ($item.Template -eq 'python-service') { & ".\$entry" install http } else { & ".\$entry" install }
                     } else {
@@ -223,6 +254,10 @@ foreach ($item in $selected) {
                 Write-Output "To stop completed services run .\scripts\dev.ps1 stop -Services $($completed -join ',')"
             }
             throw
+        }
+    } finally {
+        foreach ($key in $loginSaved.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $loginSaved[$key])
         }
     }
 }

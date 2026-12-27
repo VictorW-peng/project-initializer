@@ -1,6 +1,6 @@
 ---
 name: biz-init
-description: 对话式初始化新的业务系统项目（按可插拔 React 前端基座、Java/Python 业务后端与独立服务、AI 智能体 Agent、算法服务、MCP 工具服务模块化装配）。当用户在新建的工作目录中想要初始化、创建或搭起一个新业务项目时使用本 Skill。
+description: 对话式初始化新的业务系统项目（按可插拔 React 前端基座、Java/Python 业务后端与独立服务、AI 智能体 Agent、算法服务模块化装配）。当用户在新建的工作目录中想要初始化、创建或搭起一个新业务项目时使用本 Skill。
 ---
 
 # 初始化新业务项目（biz-init）
@@ -37,11 +37,10 @@ python -B "<skill_dir>/scripts/cli.py" new ...
   - `python-backend`：Python 应用后端（FastAPI 认证基座 + SQLAlchemy，配合前端基座组成完整 Web 系统）
   - `java-service`：独立 Java 服务（无认证、纯接口，适合独立业务服务）
   - `python-service`：独立 Python 服务（无认证、HTTP/CLI，适合数据处理或后台服务）
-  - `none`：不需要本地业务后端（例如仅搭建「前端基座 + Agent」或纯专项服务）
-- **AI 与专项能力（`capabilities`，可多选，默认包含 `agent`）**：
-  - `agent`：AI 智能体服务（**默认选中**；搭配前端基座时自动按模块契约挂载 `/chat` 与导航项，支持智能问答、知识库助手与业务智能体）
+  - `none`：不选择业务后端。单选 React 保持纯前端。明确需要轻量应用时同时选择 React 和 Agent，由 Agent 负责登录与业务接口，按原型选择对话或业务首屏。
+- **AI 与专项能力（`capabilities`，可多选，普通业务应用默认不选）**：
+  - `agent`：AI 智能体服务（明确要创建智能体项目时默认选中，普通业务应用按需选择）。入口遵循原型。已有业务页默认侧栏 `drawer`，纯对话用 `page`，内嵌用 `panel`，悬浮用 `widget`。可重复传 `--agent-entry`，单独选 `api` 时只启服务与所需代理，不装聊天依赖。
   - `algorithm`：独立 Python 算法服务（把预测、分类、识别等算法封装为独立接口）
-  - `mcp`：MCP 工具服务（把业务查询或操作封装为智能体可调用的工具）
 
 **只把需要用户决策的核心项放进带序号表格**（每项必须带明确序号，方便用户按序号回复）：
 
@@ -51,14 +50,16 @@ python -B "<skill_dir>/scripts/cli.py" new ...
 | 2 | 英文标识 | `<目录名推导>` | 小写字母开头 `kebab-case`（如 `quality-hub`，需满足发布标签校验） |
 | 3 | 前端基座 | `react-frontend`（需要） | `react-frontend` 或 `none`（纯后端/纯专项服务时选 `none`） |
 | 4 | 业务后端 | `java-backend` | 带认证：`java-backend` / `python-backend`；独立服务：`java-service` / `python-service`；无本地后端：`none` |
-| 5 | AI 与专项能力（可多选） | `agent` | 默认含 `agent`；可自由组合 `agent`、`algorithm`、`mcp`，不需要请回复「无」 |
-| 6 | 端口与访问路径（可选） | `15010` 起顺排、`/` | 默认：前端 `15010`、Java/Py 后端 `15011`/`15012`、独立服务 `15013`/`15014`、算法 `15015`、Agent `15016`、MCP `15017`；Web 子路径如 `/tools/` |
+| 5 | AI 与专项能力（可多选） | 无 | 需要时选 `agent`、`algorithm` 或两者。明确的智能体项目默认选 `agent`。 |
+| 6 | 端口与访问路径（可选） | `15010` 起顺排、`/` | 默认：前端 `15010`、Java/Py 后端 `15011`/`15012`、独立服务 `15013`/`15014`、算法 `15015`、Agent `15016`；Web 子路径如 `/tools/` |
 | 7 | 模板来源（拉取方式与地址） | `<当前默认 source_mode>` | 可选 `git`（拉取远端仓库）或 `local`（读取本机目录）；可在此直接修改仓库地址、分支或本地路径 |
+
+对有独立会话服务的网页应用，登录方式默认 `local`，明确需要芯境时选 `--login-mode xinjing`。只确认接入意图，不收集票据、公钥或成员名单。交付时说明唯一会话服务、部署输入和首管通道待核验。
 
 表格下方附上当前默认来源摘要（各仓库 URL 与 `ref`，或 `local` 模式的本地路径）以及一行默认行为附注：
 > 默认在 `<目标目录>` 使用 `monorepo` 布局创建（各组件统一放在 `services/` 目录下），并在体检通过后自动 `git init` 与初始提交；若只需单一无前端服务平铺（`flat`）或暂不提交（`--no-commit`），回复时一并说明。
 
-引导用户直接按序号回复要修改的项（例如：`1 质检平台，4 python-backend，5 agent,mcp，6 端口从 16010 顺排`），或回复「用默认」（即 `react-frontend + java-backend + agent`）。若用户在首句已给出完整需求，直接跳过询问进入预览（但**拉取前仍必须让用户确认模板来源与地址**）。
+引导用户直接按序号回复要修改的项（例如：`1 质检平台，4 python-backend，5 agent,algorithm，6 端口从 16010 顺排`），或回复「用默认」（即 `react-frontend + java-backend`）。若用户在首句已给出完整需求，直接跳过询问进入预览（但**拉取前仍必须让用户确认模板来源与地址**）。
 
 ### 3. 只读预览与来源核对 → 确认 → 正式创建
 
@@ -70,14 +71,14 @@ python -B "<skill_dir>/scripts/cli.py" new ...
    python -B "<skill_dir>/scripts/cli.py" new "<target_dir>" \
      --name "<显示名>" --project-id "<id>" \
      --frontend react-frontend|none --backend java-backend|python-backend|java-service|python-service|none \
-     [--capabilities agent algorithm mcp] [--layout monorepo|flat] \
+     [--capabilities agent algorithm] [--agent-entry drawer] [--login-mode local|xinjing] [--layout monorepo|flat] \
      [--public-path /tools/] [--port frontend=16010 --port backend=16011 ...] \
      [--no-commit] [--source-mode git|local] [--sources <path>] --dry-run
    ```
 3. 将预览结果整理为清晰的中文确认清单展示给用户，**必须明确列出拉取前的项目来源详情**：
-   - 项目名/标识、目标目录、各组件目录与端口、是否自动初始提交；
+   - 项目名/标识、目标目录、各组件目录与端口、登录负责方、实际网页入口、是否自动初始提交；
    - **模板来源核对**（只列本次所选组件实际用到的上游仓库）：
-     - 若为 `git` 模式：逐个列出仓库键（`app`/`agent`/`mcp`）、**完整 Git 地址（`url`）**与**分支（`ref`）**，明确请用户核对 Git 地址无误；
+     - 若为 `git` 模式：逐个列出仓库键（`app`/`agent`）、**完整 Git 地址（`url`）**与**分支（`ref`）**，明确请用户核对 Git 地址无误；
      - 若为 `local` 模式：逐个列出仓库键及**本地目录路径（`local_path`）**（并标明本机目录是否存在）。
 4. **获得用户明确确认（含来源与地址无误）后**，去掉 `--dry-run` 执行正式创建。
 

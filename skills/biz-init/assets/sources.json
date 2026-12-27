@@ -2,17 +2,12 @@
   "source_mode": "git",
   "app": {
     "url": "https://github.com/VictorW-peng/app-project-templates.git",
-    "ref": "master",
+    "ref": "main",
     "local_path": "../../../../app-project-templates"
   },
   "agent": {
     "url": "https://github.com/VictorW-peng/agent-service-template.git",
     "ref": "main",
-    "local_path": "../../../../ai-agent-platform/agent-service-template"
-  },
-  "mcp": {
-    "url": "https://github.com/VictorW-peng/mcp-service-template.git",
-    "ref": "main",
-    "local_path": "../../../../ai-agent-platform/mcp-service-template"
+    "local_path": "../../../../agent-service-template"
   }
 }

@@ -1,0 +1,11 @@
+.ledger-assistant .agent-chat-root.chat-drawer.emb-drawer-frame {
+  top: 72px;
+  max-width: calc(100vw - 28px);
+}
+
+.main-viewport > .ledger-panel {
+  height: clamp(360px, 64vh, 720px);
+  margin: 16px auto;
+  width: min(100%, 1080px);
+  overflow: hidden;
+}
