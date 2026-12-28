@@ -1,5 +1,7 @@
 """Combine public, versioned template declarations. Never run template code."""
-from .common import check_path, contract, read_json, resource
+import re
+
+from .common import check_path, contract, read_json, read_text, resource, write_text
 from .source import git
 from .startup_contract import load, parse
 
@@ -40,7 +42,7 @@ def describe(plan, roles, declarations):
             continue
         db = data["database"]
         report[role] = {
-            "verified": True, "tools": data["tools"],
+            "verified": True, "identity": plan["project"]["id"] + "-" + role, "tools": data["tools"],
             "database": db and db["engine"], "privileges": db["privileges"] if db else [],
             "inputs": [{"key": item["key"], "when": item["when"], "required": item["required"]}
                        for item in data["inputs"] if item["scope"] in ("runtime", "public")],
@@ -57,10 +59,61 @@ def inspect(root, plan, report):
             raise ValueError("项目启动标识缺失，核对清单与模板版本")
         report.warnings.append("旧工程没有启动声明，数据库归属和迁移历史未验证。请备份并独立评估接管。")
         return
-    for part in plan["components"].values():
+    for role, part in plan["components"].items():
         directory = root / part["dir"]
         current = root
         for segment in directory.relative_to(root).parts:
             current /= segment
             check_path(current)
-        load(directory, part["template"], schema())
+        data = load(directory, part["template"], schema())
+        apply_identity(directory, plan, role, data)
+
+
+def apply_identity(directory, plan, role, declaration, *, write=False):
+    """Apply only declared public slots, then verify those same slots during doctor."""
+    project = plan["project"]["id"]
+    namespace = project.replace("-", "_")
+    for item in declaration["identity"]:
+        path = directory / item["path"]
+        current = directory
+        for segment in path.relative_to(directory).parts:
+            current /= segment
+            check_path(current)
+        old, field = item["expected"], item["field"]
+        env = next((e for e in ("local", "test", "production")
+                    if e in path.name or old.endswith("_" + e)), "production" if old.endswith("_prod") else "local")
+        name = project + "-" + role
+        replacement = {
+            "project_id": project, "service_name": name, "agent_id": project + "-agent",
+            "database_name": f"{namespace}_{env}", "database_user": f"{namespace}_{env}",
+            "cache_prefix": f"{name}:{env}:", "metrics_namespace": namespace,
+            "placeholder": "REPLACE_WITH_" + field,
+        }[item["derive"]]
+        error = f"{role}/{item['path']} {field} 身份不符或模板标记缺失"
+        text = read_text(path)
+        if path.name.startswith(".env"):
+            if field not in {"PROJECT_ID", "AGENT_ID", "AGENT_BRIDGE_APP_ID", "APP__SERVICE_NAME",
+                             "DATABASE_URL", "DATABASE_USERNAME", "DATABASE__URL", "CACHE_KEY_PREFIX",
+                             "REDIS_KEY_PREFIX", "OBSERVABILITY__METRICS_NAMESPACE", "OBSERVABILITY__SERVICE_NAME",
+                             "SPRING_APPLICATION_NAME"}:
+                raise ValueError(error)
+            slots = list(re.finditer(r"(?m)^" + re.escape(field) + r"=(.*)$", text))
+            if len(slots) != 1:
+                raise ValueError(error)
+            slot = slots[0]
+            value = slot[1]
+            if write and old in value and replacement not in value:
+                value = value.replace(old, replacement)
+                text = text[:slot.start(1)] + value + text[slot.end(1):]
+        else:
+            if (not re.fullmatch(r"[A-Za-z0-9_./:-]{3,}", old)
+                    or not re.search("template|app_service_platform|REPLACE_WITH", old, re.I)):
+                raise ValueError(error)
+            if write and old != replacement:
+                text = re.sub(r"(?<![A-Za-z0-9_-])" + re.escape(old) + r"(?![A-Za-z0-9_-])",
+                              lambda _: replacement, text)
+            value = text
+        if replacement not in value or (old not in replacement and old in value):
+            raise ValueError(error)
+        if write:
+            write_text(path, text)

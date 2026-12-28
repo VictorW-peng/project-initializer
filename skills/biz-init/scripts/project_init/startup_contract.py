@@ -27,6 +27,22 @@ def relative(path):
     return path
 
 
+def public_identity(path, template):
+    if path.startswith(".env"):
+        return path == ".env.example" if template == "agent" else path in {
+            ".env.local", ".env.test", ".env.production"}
+    return path in {
+        "app-server/src/main/resources/application.yml",
+        "app-server/src/main/resources/application-local.yml",
+        "app-server/src/main/resources/application-test.yml",
+        "app-server/src/main/resources/application-production.yml",
+        "docs/database/create-database-and-user.template.sql",
+        "src/app/core/config.py", "src/app/observability/config.py", "Dockerfile",
+        "compose.yaml", "README.md", "docs/guide.md", "docs/development.md",
+        "scripts/linux/project.sh", "scripts/windows/project.ps1",
+    }
+
+
 def validate_shape(value, rule, field="startup.json"):
     """Validate only the keywords used by our fixed, bundled v1 schema."""
     if "anyOf" in rule:
@@ -77,7 +93,9 @@ def parse(text, template, schema):
             if "prepare" not in data["actions"]:
                 raise ValueError("actions.prepare")
         for item in data["identity"]:
-            relative(item["path"])
+            path = relative(item["path"])
+            if not public_identity(path, template):
+                raise ValueError("identity.path")
         for paths in data["upgrade"].values():
             for path in paths:
                 relative(path)

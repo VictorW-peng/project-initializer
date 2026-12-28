@@ -35,3 +35,37 @@ class StartupCLI(CommandCase):
         self.commit()
         self.assertIn("startup.json", self.cli(*self.args, "--dry-run", ok=False))
         self.assertFalse(self.args[1].exists())
+
+    def test_project_identity_precedence(self):
+        for args, expected in (([], "widget"), (["--project-id", "keep-id"], "keep-id")):
+            plan = json.loads(self.cli(*self.args, *args, "--dry-run"))
+            self.assertEqual(plan["project"]["id"], expected)
+            self.assertEqual(plan["requirements"]["backend"]["identity"], expected + "-backend")
+
+    def test_declared_identity_does_not_touch_private_paths(self):
+        self.example["identity"] = [{"path": ".env.local.local", "field": "PROJECT_ID",
+                                     "derive": "project_id", "expected": "demo"}]
+        write_json(self.spec, self.example)
+        self.commit()
+        self.assertIn("identity", self.cli(*self.args, "--dry-run", ok=False))
+
+    def test_derive_and_check_known_fields_in_all_environments(self):
+        from project_init.startup import apply_identity
+        for project in ("quality-hub", "another"):
+            plan = {"project": {"id": project}, "components": {"backend": {"template": "python-backend"}}}
+            declaration = {"identity": []}
+            for env in ("local", "test", "production"):
+                anchor = "app_service_platform_" + env
+                name = ".env." + env
+                (self.work / name).write_text(f"DATABASE__URL=postgresql://db/{anchor}\nISSUER={anchor}\n")
+                declaration["identity"].append({"path": name, "field": "DATABASE__URL",
+                                                "derive": "database_name", "expected": anchor})
+            apply_identity(self.work, plan, "backend", declaration, write=True)
+            apply_identity(self.work, plan, "backend", declaration)
+            for env in ("local", "test", "production"):
+                text = (self.work / (".env." + env)).read_text()
+                self.assertIn("db/" + project.replace("-", "_") + "_" + env, text)
+                self.assertIn("ISSUER=app_service_platform_" + env, text)
+            (self.work / ".env.test").write_text("DATABASE__URL=postgresql://db/app_service_platform_test")
+            with self.assertRaisesRegex(ValueError, "DATABASE__URL"):
+                apply_identity(self.work, plan, "backend", declaration)

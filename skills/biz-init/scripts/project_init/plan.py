@@ -40,6 +40,8 @@ def loopback_origins(port: int) -> tuple[str, str]:
 
 
 def derive_id(name: str, target: Path) -> str | None:
+    if re.fullmatch(ID, target.name):
+        return target.name
     for value in (name, target.name):
         if value.isascii():
             slug = re.sub("[^a-z0-9]+", "-", value.lower()).strip("-")

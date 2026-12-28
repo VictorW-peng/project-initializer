@@ -21,7 +21,7 @@ def empty_target(target):
 def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
     parts = manifest["components"]
     if "startup" in manifest:
-        startup.declarations(manifest, roles, sources)
+        declarations = startup.declarations(manifest, roles, sources)
     pair = None
     if "agent" in roles and parts["agent"].get("frontend_dir"):
         original, pair = frontend.chat_pair(sources)
@@ -42,6 +42,8 @@ def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
             export_component(root, sources["app"], manifest, role)
         elif role == "agent":
             export_agent(root, sources["agent"], manifest)
+        if "startup" in manifest:
+            startup.apply_identity(root / part["dir"], manifest, role, declarations[role], write=True)
     standards.merge(root, sources.get("app"), manifest, old_groups)
     directories = [root / parts[role]["dir"] for role in roles]
     standards.relocate(root, directories)
