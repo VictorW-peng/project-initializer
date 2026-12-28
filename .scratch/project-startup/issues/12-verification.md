@@ -13,3 +13,5 @@ Status: ready-for-agent
 - [ ] 按评审编号复验并 doc-sync 现行文档。
 
 ## Comments
+
+- 实施自审及复验详见 ../verification.md。两仓提交版五种组合、独立助手、两种追加及仅 API 的 6 项定向集成测试通过。记录全量运行失败与各项复验，未把 Windows Bash、模拟服务和静态编排算作 Linux、实际数据库或生产验证。待平台独立审核、正式联验及 doc-sync。

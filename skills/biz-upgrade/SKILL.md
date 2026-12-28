@@ -61,6 +61,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
      [--source-mode git|local] [--sources <path>] --adopt-template --dry-run
    ```
    核对 `planned` 与 `adopted_overrides` 无误后去掉 `--dry-run` 执行。脚本在写入前实时重算哈希，异常时完整回滚，**绝不触碰业务保护区、合并区、私有配置或 `project-manifest.json`**。
+   - 新版启动项目以可信的两版提交为准，仅同步明确受管且未修改的文件。项目自报的例外不能解锁业务区。定制冲突和已发布修订禁止强制覆盖，先核对启动声明并手动合并。
    - 如用户明确选择保守模式保留框架补丁，去掉 `--adopt-template`，再人工处理 `remaining.conflicts`。
 4. **合并区与业务区最小适配**：
    - 逐项合并 `remaining.merge_files`（依赖清单、`.env.example`/环境占位、容器与宿主接线），严禁改动真实私有 `.env.local`；
@@ -68,14 +69,14 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
    - 业务保护区（`app/business/**`、`tests/business/**`、`renderers/**` 等）绝不整体覆盖，仅按评估单对受影响接口做最小适配。
 5. **按阶段 1 回归验证清单逐项验收**：
    - 核对依赖声明与配对锁。含聊天入口时检查组件外组合资产和测试宿主依赖变化，保留业务注册与渲染器。错配时停止推进基线，不自动刷新锁。
-   - 含新增数据库迁移时按上游规范在测试/副本库演练并记录结果；
-   - 逐项执行回归清单中的核心业务回归、适用组件测试与前端构建/护栏；
+   - 列明新增必填配置、各域迁移版本、权限、执行时机、备份与回退。由交付方在获准的副本演练，收集脱敏结果。无基线或未知库先独立评估接管。
+   - 由项目方提供核心业务回归、适用组件测试与前端构建结果。Skill 只做离线检查，不安装依赖、不构建、不启动、不访问数据库、不读写私有配置；
    - 运行离线体检：`... doctor "<业务仓>" --json`，确保零 `ERROR`。
 6. **收尾更新元数据**：
    - **仅在全部适用验证通过且为整版对齐（非局部挑拣）时**，先同步合并区中的 `template.json`（如有变更），再调用确定性收尾命令原子更新 `project-manifest.json` 与组件 `application.json` 并自动执行体检：
      ```sh
      python -B "<skill_dir>/../biz-init/scripts/cli.py" template-finalize <role> \
-       --target "<业务仓>" --commit <target_commit> [--ref <branch|tag>]
+       --target "<业务仓>" --commit <target_commit> [--ref <branch|tag>] [--source-mode git|local] [--sources <path>]
      ```
    - 验证未通过或仅完成部分时保持原 `source_commit` 不变，向用户列出已完成项、验证结果与未完成项，便于零成本放弃分支。
 

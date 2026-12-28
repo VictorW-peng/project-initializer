@@ -1,6 +1,6 @@
 # 命令行说明
 
-所有命令均通过 `biz-init` Skill 目录的 [skills/biz-init/scripts/cli.py](../skills/biz-init/scripts/cli.py) 直接运行，无需 `pip install`：
+所有命令均通过 `biz-init` Skill 目录的 [skills/biz-init/scripts/cli.py](../skills/biz-init/scripts/cli.py) 直接运行，使用 Python 3.13.x 和 Git，无需 `pip install`：
 
 ```powershell
 python -B "<skills_dir>\biz-init\scripts\cli.py" new ../orders --name 订单管理 --frontend react-frontend --backend java-backend --public-path /tools/ --dry-run
@@ -97,9 +97,9 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" add agent --target ../orders --
 
 后两条是可选方案，确认一条后移除 `--dry-run`。聊天组合从同版应用来源读取 `combinations/react-agent/{package.json,package-lock.json}`，另核对同版 Agent 来源的 `test-host/package.json`，不导出测试宿主。追加沿用宿主原 Git 基线。已有模块、入口冲突、依赖或锁定制、组合缺件时暂停，人工核对差异。预览不执行追加或安装。锁与声明要成对保留。
 
-带独立 Java 或 Python 应用后端时，应用和助手在同一环境运行。在服务进程环境显式提供 `AGENT_ID`，根 `scripts/dev` 启动时将相同值传给应用的 `AGENT_BRIDGE_APP_ID`。两端按应用和环境独立注入相同的 `AGENT_BRIDGE_TOKEN`。助手使用 `required`、实际后端回环地址及 `app_session_<项目标识>-backend_<环境>`。部署时注入内网 HTTPS 的 `AGENT_BRIDGE_BASE_URL`。Agent 的示例文件保留开发默认值，不应跳过根入口直接按示例启动。核对应用数据库权限种子或增量，按角色分别授予助手和台账读权。轻量组合使用下节的进程内身份策略。
+带独立 Java 或 Python 应用后端时，应用和助手在同一环境运行。根入口从项目标识派生 `AGENT_ID` 与应用的 `AGENT_BRIDGE_APP_ID`。开发者选中两端运行 setup，一次配置 `AGENT_BRIDGE_TOKEN`，两端按角色隔离。已有值有冲突时停止，不覆盖。助手使用 `required`、实际后端回环地址及 `app_session_<项目标识>-backend_<环境>`。部署时注入内网 HTTPS 的 `AGENT_BRIDGE_BASE_URL`。Agent 的示例文件保留开发默认值，不应跳过根入口直接按示例启动。核对应用数据库权限种子或增量，按角色分别授予助手和台账读权。轻量组合使用下节的进程内身份策略。
 
-使用远程桥接时，根 `scripts/check` 会对所选后端和助手逐项提醒缺失的进程变量 `AGENT_ID`、`AGENT_BRIDGE_TOKEN`，提示只列变量名。Python 应用需提供内部访问接口、路由注册与三环境桥接配置。新建或追加时缺项会停止，先核对来源版本。
+使用远程桥接时，根 `scripts/check` 只读核对声明与所选服务的桥接配置，提示只列缺项及修复办法。Python 应用需提供内部访问接口、路由注册与三环境桥接配置。新建或追加时缺项会停止，先核对来源版本。
 
 独立页保留首次直达的会话路径。身份失效或换人时会关闭原对话并清除当前地址中的会话编号。确认登录后，点击“重新打开助手”再进入，避免反复自动请求。
 
@@ -117,7 +117,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" add agent --target ../web --age
 
 默认或单选 `page` 的 `/app` 在宿主顶栏下显示对话。未获助手权时仍能打开用户菜单、按权进入管理和退出。独立 `/chat` 保留权限守卫和返回入口。含侧栏、内嵌或悬浮时保留业务首屏，`api` 不安装聊天模块与依赖。已有定制业务首页应选业务入口。原代理目标已定制时先核对转发策略，追加不会强制重置。
 
-按派生 `docs/STATUS.md` 与 `services/agent/app/business/light/README.md` 准备独立数据库、`light_app` 和首管。显式注入 `AGENT_ID`、`POSTGRESQL_DATABASE_URL` 及模型设置。从根 `scripts/dev` 启动，使用 `AGENT_LIGHT_ENABLED=true`、`AGENT_AUTH_MODE=required`、`AGENT_BRIDGE_ENABLED=false` 和 `AGENT_API_PREFIX=/api/agent`，禁止同时开远程桥接。生产提供可信 HTTPS 来源 `AUTH__WEB_ORIGINS`，部署工具单独注入模型配置。体检不验证凭据和服务连通性。
+按派生 `docs/STATUS.md` 与 `services/agent/app/business/light/README.md` 准备独立数据库、`light_app` 和首管。项目派生 `AGENT_ID`，服务私有配置提供 `POSTGRESQL_DATABASE_URL`。开发可延后配置模型，未配置无法发送或重试。从根 `scripts/dev` 启动，使用 `AGENT_LIGHT_ENABLED=true`、`AGENT_AUTH_MODE=required`、`AGENT_BRIDGE_ENABLED=false` 和 `AGENT_API_PREFIX=/api/agent`，禁止同时开远程桥接。生产提供可信 HTTPS 来源 `AUTH__WEB_ORIGINS`，部署工具单独注入模型配置。体检不验证凭据和服务连通性。
 
 第二条示例的两个网页代理目标都是 `http://127.0.0.1:15216`，根 Compose 内均为 `http://agent:8000`。`/tools/api/auth/me` 到 `/api/auth/me`，`/tools/api/agent/health` 到 `/api/agent/health`。Cookie 路径为 `/tools/api`。服务端导出前设置相同的 `AGENT_ID` 和 `APP_ENV`，按锁安装后在助手目录用项目 Python 执行 `python scripts/export_application.py --output "<临时绝对路径>"`。前端显式设置 `OPENAPI_SOURCE` 指向该文件，再用 `npm run api:sync` 和 `npm run api:check` 同步 14 个应用操作。初始化器只装配，不执行导出、同步、安装或启动。
 
@@ -125,7 +125,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" add agent --target ../web --age
 
 `--base python-react` 等价于 `--frontend react-frontend --backend python-backend`。使用 `python-backend` 时项目标识最多 120 个字符，加上 `-backend` 后的 `APP__SERVICE_NAME` 最多 128 个字符。默认前端 15010、后端 15012。指定 `--public-path /tools/ --port frontend=15210 --port backend=15212` 时，本机代理指向 `http://127.0.0.1:15212`，镜像仍用 15010 和 15012。Python 的 `APP__API_PREFIX` 保持 `/api`，`AUTH__COOKIE_PATH` 为 `/tools/api`。支持认证的模板按 `app_session_<APP__SERVICE_NAME>_<APP__ENV>` 区分 Cookie。
 
-本机先按后端指南准备数据库，通过进程环境或 `services/backend/.env.local.local` 提供 `DATABASE__URL`，再使用根目录原生检查和安装脚本。local/test 的 `AUTH__WEB_ORIGINS` 为前端端口的两个 HTTP 回环来源。生产须从部署环境注入精确的 HTTPS 网页来源。开发 Compose 使用 `development` 阶段与 `APP__ENV=local`。
+本机先按后端指南准备数据库，通过进程环境或 `services/backend/.env.local.local` 提供 `DATABASE__URL`，再运行根 setup。local/test 的 `AUTH__WEB_ORIGINS` 为前端端口的两个 HTTP 回环来源。生产须从部署环境注入精确的 HTTPS 网页来源。开发 Compose 使用 `development` 阶段与 `APP__ENV=local`。
 
 按锁安装后，在派生 `services/backend` 执行 `.\.venv-windows\Scripts\python.exe scripts/export_openapi.py --scope application --output "<临时绝对路径>"`。Linux 使用 `.venv/bin/python`。在派生 `services/frontend` 将 `OPENAPI_SOURCE` 显式设为该文件绝对路径，再依次运行 `npm run api:sync`、`npm run api:check` 和原生验证、构建脚本。缺少认证配置或应用范围导出时先核对模板版本，不导入全量接口。初始化器不会执行这些步骤。
 
@@ -183,13 +183,21 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" add agent --target ../web --age
 | `--ref` | 可选，同步更新来源分支/tag 名称。 |
 | `--dry-run` | 仅预览将更新的文件与来源记录，不写盘。 |
 
+## 新项目的首次启动
+
+新建时先采用显式 `--project-id`，其次是有效目标目录名，再由显示名推导。已有项目保留原标识。检查预览中的会话服务、页面、工具和外部依赖。旧项目的数据库归属或迁移记录未知时，先备份并独立评估接管，禁止初始化器替库补历史。
+
+开发者在派生项目根目录运行 `.\scripts\setup.ps1 local` 或 `bash scripts/setup.sh local`。它按服务补缺、安装锁定依赖并执行离线检查，已有私有值不重置。可分开执行 install 与 check。进程优先，应用后端依次读取 `.env.<环境>.local`、`.env.private` 和公开配置，助手只读私有 `.env.<环境>`，占位或显式空值不会静默回退。检查报告阻塞、可延后和未验证项。
+
+日常运行 `.\scripts\dev.ps1 start local` 或 `bash scripts/dev.sh start local`。全部选中服务检查通过后，按序在前台交给有库服务 prepare。核对脱敏目标，按服务提示开通首管，全部准备成功后才启动。失败先按提示处理，再重跑同一命令。不要把首管口令或迁移材料写入普通配置。根动作返回 0 表示完成，1 表示阻塞或执行失败，2 表示参数或协议错误。stop 和 status 保留原语义。详见[公开声明与受控动作](startup.md)。
+
 ## 开发容器的运行配置
 
-从项目根使用 `deploy/compose.dev.yaml`，需支持可选 `env_file` 的 Compose 2.24+。Java、Python 应用后端只构建 `development` 阶段，分别监听 `0.0.0.0:15011`、`0.0.0.0:15012`。`--port` 只改宿主回环映射和对应本机配置。后端继承各镜像的就绪探针。若 `doctor` 提示来源缺少该阶段，请用原生脚本或更换来源重新生成。生产继续用默认 `runtime` 镜像与原有校验。
+在派生项目根运行 `.\scripts\setup.ps1 -Target compose` 或 `bash scripts/setup.sh --target compose`，按 `deploy/README.md` 准备容器配置。从项目根使用 `deploy/compose.dev.yaml`，新版项目需支持 `env_file` 的 required 和 format: raw。Java、Python 应用后端只构建 `development` 阶段，分别监听 `0.0.0.0:15011`、`0.0.0.0:15012`。`--port` 只改宿主回环映射和对应本机配置。后端继承各镜像的就绪探针。若 `doctor` 提示来源缺少该阶段，请用原生脚本或更换来源重新生成。生产继续用默认 `runtime` 镜像与原有校验。
 
-- 后端从组件目录的 `.env.local` 读取公开配置，再由可选私有 `.env.local.local` 覆盖。Java 需提供 `DATABASE_URL`、`DATABASE_USERNAME`、`DATABASE_PASSWORD`、`TOKEN_SECRET` 及所选缓存参数，Python 需 `DATABASE__URL`。填写容器可达的地址，容器内的回环地址指向容器自身。不要把私有参数放入构建上下文或提交到 Git。
-- 助手从组件的私有 `.env.local` 加载数据库与模型配置。开发编排固定容器端口 8000。轻量组合由助手管理登录，探活 `/api/agent/health`，关闭远程桥接。独立助手探活 `/api/health`，登录仍由应用后端管理。
-- 服务级 `env_file` 仅向该容器供参。编排中 `${…}` 引用的变量需通过启动 Compose 的进程环境或受控 `--env-file` 提供。轻量与独立助手都要求显式 `AGENT_ID`。独立助手另需同一应用同一环境的 `AGENT_BRIDGE_TOKEN` 与容器可达、证书链受信的 HTTPS `AGENT_BRIDGE_BASE_URL`。开发编排不提供该 TLS 端点。选配芯境时同样通过插值提供相关变量，并用部署覆盖文件把验签公钥只读挂到登录服务。
+- 后端从组件目录的 `.env.local` 读取公开配置，再由容器专用私有 `.env.local.compose.local` 覆盖。Java 需提供 `DATABASE_URL`、`DATABASE_USERNAME`、`DATABASE_PASSWORD`、`TOKEN_SECRET` 及所选缓存参数，Python 需 `DATABASE__URL`。填写容器可达的地址，容器内的回环地址指向容器自身。不要把私有参数放入构建上下文或提交到 Git。
+- 助手从组件的容器专用私有 `.env.local.compose.local` 加载数据库与模型配置。开发编排固定容器端口 8000。轻量组合由助手管理登录，探活 `/api/agent/health`，关闭远程桥接。独立助手探活 `/api/health`。配置远程桥接时登录仍由应用后端管理。
+- 服务级 `env_file` 仅向该容器供参。编排中 `${…}` 引用的变量需通过启动 Compose 的进程环境或受控 `--env-file` 提供。新项目的轻量应用与独立助手使用派生的 `AGENT_ID`。远程桥接另需同一应用同一环境的 `AGENT_BRIDGE_TOKEN` 与容器可达、证书链受信的 HTTPS `AGENT_BRIDGE_BASE_URL`。开发编排不提供该 TLS 端点。选配芯境时由会话服务的容器私有文件提供相关变量，并用部署覆盖文件把验签公钥只读挂到登录服务。
 - React 镜像保留 production 构建和监听 15010。芯境开发覆盖仅挂载公开网页配置，探针仍检查站点路径下的 `runtime-config.json`、生产构建标识和空默认权限。开发配置不进入生产编排。
 
 ## 业务仓本地运行与版本兼容

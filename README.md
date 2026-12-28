@@ -9,7 +9,7 @@
 | **`biz-upgrade`** | [skills/biz-upgrade/](skills/biz-upgrade/) | 通用上游模板升级（影响面评估与回归清单 → 暂不升/先沉淀/按模板对齐框架 → 独立分支验收） |
 | **`biz-doctor`** | [skills/biz-doctor/](skills/biz-doctor/) | 只读离线项目体检与排查 |
 
-> 导出与升级均采用**黑名单排除模式**，并自动兼容模板的统一脚本（`service.sh`/`service.ps1`）与传统脚本（`start.sh`/`windows/start.ps1`），上游模板 `main` 新增或重构脚本无需修改 Skill 即可直接拉取。
+> 导出与升级均采用**黑名单排除模式**，并自动兼容模板的统一脚本（`service.sh`/`service.ps1`）与传统脚本（`start.sh`/`windows/start.ps1`），新项目要求所选模板提交具备匹配的公开启动声明。
 
 ## 安装与更新
 
@@ -63,11 +63,14 @@ done
 
 | 操作 | Windows PowerShell | Linux / WSL |
 | --- | --- | --- |
-| 检查本机环境 | `.\scripts\check.ps1` | `bash scripts/check.sh` |
+| 首次补配置、按锁安装并检查 | `.\scripts\setup.ps1 local` | `bash scripts/setup.sh local` |
+| 只读检查 | `.\scripts\check.ps1` | `bash scripts/check.sh` |
 | 安装项目依赖 | `.\scripts\install.ps1` | `bash scripts/install.sh` |
 | 本地启动 | `.\scripts\dev.ps1 start local` | `bash scripts/dev.sh start local` |
 | 查看状态 | `.\scripts\dev.ps1 status` | `bash scripts/dev.sh status` |
 | 停止 | `.\scripts\dev.ps1 stop` | `bash scripts/dev.sh stop` |
+
+首次先执行 setup，日常直接 dev start。install 可单独执行。四个 Skill 不替用户运行这些命令。只有启动阶段才会调用数据库服务的 prepare，先确认实际目标，按需开通首管。旧项目沿用原入口，无归属或迁移历史的库需先单独评估。详见[启动契约](docs/startup.md)与派生项目 `deploy/README.md`。
 
 例如，只开发 Web 前后端时，可在命令末尾加 `-Services backend,frontend` 或 `--services backend,frontend`。详见生成的 `README.md` 与 `docs/STATUS.md`。
 
