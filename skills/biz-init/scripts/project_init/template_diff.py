@@ -7,12 +7,12 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from . import doctor
+from . import doctor, startup
 from .common import (
     APP_TEMPLATES, ENVIRONMENTS, LEGACY_TEMPLATES, blocked, check_path, contract, read_json, set_env, write_json,
 )
-from .plan import MANIFEST
-from .source import resolve_revisions
+from .plan import MANIFEST, is_light
+from .source import git, resolve_revisions
 
 
 DEPENDENCY_FILES = {"pyproject.toml", "uv.lock", "package.json", "package-lock.json", "pom.xml"}
@@ -57,7 +57,10 @@ def _safe_target(root: Path, relative: str) -> Path:
 
 
 def _sha256(path: Path) -> str:
-    data = path.read_bytes()
+    return _digest(path.read_bytes())
+
+
+def _digest(data):
     # Normalize CRLF/LF on non-binary files to avoid cross-platform autocrlf false conflicts.
     if b"\x00" not in data:
         data = data.replace(b"\r\n", b"\n")
@@ -178,6 +181,47 @@ def _collect_scope_maps(tree: Path, part: dict, spec: dict, *, agent: bool) -> d
     return mapping
 
 
+def _startup_changes(trees, spec, manifest, role):
+    data = {}
+    for version, tree in trees.items():
+        folder = tree / spec["source_subdir"]
+        if (folder / "startup.json").is_file():
+            declaration = startup.load(folder, spec["id"], startup.schema())
+            if "startup" in manifest:
+                startup.apply_identity(folder, manifest, role, declaration, write=True)
+            data[version] = declaration
+    current = data.get("target", {})
+    baseline = data.get("base", {})
+    ready = bool(current and baseline and "startup" in manifest)
+    prior = {item["key"]: item for item in baseline.get("inputs", [])}
+    added = [{key: item[key] for key in ("key", "when", "scope", "remedy")}
+             for item in current.get("inputs", [])
+             if item["required"] == "blocking" and (prior.get(item["key"], {}).get("required") != "blocking"
+                                                    or prior[item["key"]]["when"] != item["when"])]
+    report = {"supported": ready, "new_required": added,
+              "previous": (baseline.get("database") or {}).get("revisions", []),
+              "target": current.get("database"), "database_verified": False}
+    return report, data
+
+
+def _light_files(declaration):
+    names = declaration["upgrade"]["light_managed"]
+    allowed = {"__init__.py", "api.py", "client.py", "management.py", "schemas.py", "security.py",
+               "service.py", "settings.py", "xinjing.py", "xinjing_schemas.py", "xinjing_ticket.py",
+               "bootstrap_admin.py", "README.md", "db/__init__.py", "db/v1.py", "db/v2.py",
+               "db/versions/0001_light.py", "db/versions/0002_xinjing.py",
+               "db/versions/0003_reserve_member_id.py"}
+    if set(names) - {"app/business/light/" + name for name in allowed}:
+        raise ValueError("未审核的轻量身份清单，保留业务目录并核对来源")
+    return set(names)
+
+
+def _published(path):
+    return ("/versions/" in "/" + path or "/migrations/" in "/" + path
+            or "/db/framework/" in "/" + path or "/db/business/" in "/" + path
+            or re.fullmatch(r"app/business/light/db/v[0-9]+[.]py", path) is not None)
+
+
 def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mode: str,
              work: Path, *, from_commit: str | None = None):
     target = target.resolve()
@@ -188,7 +232,7 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     part = components[role]
     spec = contract(part["template"])
     if part["template"] in LEGACY_TEMPLATES:
-        raise ValueError(f"组件 {role}（{part['template']}）属于旧版耦合全栈清单，暂不支持 template-diff / template-sync")
+        raise ValueError(f"组件 {role}（{part['template']}）属于旧版耦合全栈清单，暂不支持 template-diff / template-sync，请先独立评估旧库接管")
     repo_key = spec["source_repo"]
     is_agent = role == "agent"
     base_rev = from_commit or part.get("source_commit")
@@ -217,6 +261,18 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     for tree in trees.values():
         _denoise(tree, role, spec, manifest)
 
+    startup_report, declarations = _startup_changes(trees, spec, manifest, role)
+    modern = "startup" in manifest
+    startup_report["write_blocked"] = (
+        modern and (not startup_report["supported"] or shas["base"] != part.get("source_commit"))
+        or not modern and "target" in declarations)
+    old_light, new_light = set(), set()
+    if is_agent and is_light(manifest) and startup_report["supported"]:
+        old_light = _light_files(declarations["base"])
+        new_light = _light_files(declarations["target"])
+    staged = set()
+    if modern and (target / ".git").exists():
+        staged = set(git(target, "diff", "--cached", "--name-only", "-z", "--", part["dir"]).split("\0"))
     base_map = _collect_scope_maps(trees["base"], part, spec, agent=is_agent)
     target_map = _collect_scope_maps(trees["target"], part, spec, agent=is_agent)
     protected, merge, entry_globs = _load_rules(spec, trees["target"] / spec["source_subdir"])
@@ -229,6 +285,7 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         merge = list(dict.fromkeys([*merge, *FLAT_ROOT_MERGE]))
 
     unchanged = 0
+    expected_files = {}
     safe_sync = {"add": [], "replace": [], "delete": []}
     conflicts = []
     framework_overrides = []
@@ -253,8 +310,33 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         scope, inner, _ = target_entry or base_entry
         base_hash = _sha256(base_entry[2]) if base_entry else None
         target_hash = _sha256(target_entry[2]) if target_entry else None
+        expected_files[rel] = base_hash
         is_protected = _match_any(scope, inner, protected)
         is_merge = _match_any(scope, inner, merge)
+        if modern and rel in staged and base_hash != target_hash:
+            conflicts.append({"path": rel, "reason": "staged_change"})
+            continue
+        if scope != "frontend" and inner in old_light | new_light:
+            if inner not in new_light or not target_entry or (base_entry and inner not in old_light):
+                conflicts.append({"path": rel, "reason": "light_ownership_changed"})
+                continue
+            if not base_entry:
+                ours = _safe_target(target, rel)
+                if os.path.lexists(ours) and (not ours.is_file() or _sha256(ours) != target_hash):
+                    conflicts.append({"path": rel, "reason": "new_light_path_occupied"})
+                    continue
+            if base_entry and base_hash == target_hash:
+                ours = _safe_target(target, rel)
+                if not ours.is_file() or _sha256(ours) != base_hash:
+                    conflicts.append({"path": rel, "reason": "custom_light_file"})
+                    continue
+            is_protected = False
+        if modern and inner == "startup.json":
+            is_merge = True
+        if modern and base_hash and _published(inner) and base_hash != target_hash:
+            conflicts.append({"path": rel, "reason": "immutable_revision"})
+            startup_report["write_blocked"] = True
+            continue
         if base_hash == target_hash:
             if is_protected or is_merge:
                 unchanged += 1
@@ -378,6 +460,13 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
                 _record_area(scope, inner)
 
     warnings = []
+    if startup_report["target"]:
+        warnings.append("数据库未验证。升级前备份并核对各域版本、迁移身份及权限，开发启动执行 prepare，"
+                        "正式环境默认只校验。失败时停止发布，按服务恢复说明还原兼容版本与备份。")
+    if not startup_report["supported"]:
+        warnings.append("缺少可信启动声明。离线不推断数据库归属和迁移历史，请先备份并独立评估接管。")
+    if startup_report["write_blocked"]:
+        warnings.append("启动基线或历史修订冲突，禁止同步和推进来源。")
     for name in paired:
         before, after = trees["base"] / name, trees["target"] / name
         if (before.is_file() != after.is_file()
@@ -409,6 +498,7 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
 
     result = {
         "schema_version": 1,
+        "startup": startup_report,
         "project_id": manifest["project"]["id"],
         "role": role,
         "template": part["template"],
@@ -449,13 +539,13 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         "merge_files": merge_files,
         "protected_business": protected_business,
     }
-    return result, target, part, target_map
+    return result, target, part, target_map, expected_files
 
 
 def diff_component(target: Path, role: str, target_ref: str | None, configs: dict, mode: str,
                    *, from_commit: str | None = None) -> dict:
     with TemporaryDirectory(prefix=".project-diff-") as folder:
-        result, _, _, _ = _prepare(
+        result, _, _, _, _ = _prepare(
             target, role, target_ref, configs, mode, Path(folder), from_commit=from_commit,
         )
         return result
@@ -465,9 +555,13 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
                    *, from_commit: str | None = None, dry_run: bool = False,
                    adopt_template: bool = False) -> dict:
     with TemporaryDirectory(prefix=".project-sync-") as folder:
-        result, resolved_target, part, target_map = _prepare(
+        result, resolved_target, part, target_map, expected_files = _prepare(
             target, role, to_commit, configs, mode, Path(folder), from_commit=from_commit,
         )
+        if result["startup"]["write_blocked"] and not dry_run:
+            raise ValueError("启动基线或历史修订冲突，先核对 template-diff 并独立评估接管")
+        if result["startup"]["supported"] and adopt_template and (result["framework_overrides"] or result["conflicts"]):
+            raise ValueError("新版启动项目保留定制文件，不能强制覆盖。请先核对 template-diff")
         safe_sync = result["safe_sync"]
         effective_sync = {
             "add": list(safe_sync["add"]),
@@ -500,6 +594,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
         applied = {"added": [], "replaced": [], "deleted": []}
         if dry_run:
             return {
+                "startup": result["startup"],
                 "dry_run": True,
                 "adopt_template": adopt_template,
                 "source": result["source"],
@@ -542,6 +637,8 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
                     raise ValueError(f"目标文件已缺失，中止同步 {rel}")
                 src = target_map[rel][2]
                 old_bytes = dst.read_bytes()
+                if result["startup"]["supported"] and _digest(old_bytes) != expected_files[rel]:
+                    raise ValueError(f"目标文件已变化，中止同步 {rel}")
                 old_mode = dst.stat().st_mode & 0o777 if os.name != "nt" else None
                 backups.append((rel, old_bytes, old_mode))
                 dst.write_bytes(src.read_bytes())
@@ -554,6 +651,8 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
                 if not dst.is_file():
                     raise ValueError(f"目标文件已缺失，中止同步 {rel}")
                 old_bytes = dst.read_bytes()
+                if result["startup"]["supported"] and _digest(old_bytes) != expected_files[rel]:
+                    raise ValueError(f"目标文件已变化，中止同步 {rel}")
                 old_mode = dst.stat().st_mode & 0o777 if os.name != "nt" else None
                 backups.append((rel, old_bytes, old_mode))
                 dst.unlink()
@@ -581,6 +680,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
             raise
 
         return {
+            "startup": result["startup"],
             "dry_run": False,
             "adopt_template": adopt_template,
             "source": result["source"],
@@ -592,7 +692,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
 
 
 def finalize_component(target: Path, role: str, commit: str, *, ref: str | None = None,
-                       dry_run: bool = False) -> dict:
+                       dry_run: bool = False, configs=None, mode="local") -> dict:
     """Atomically update project-manifest.json and component application.json after full upgrade."""
     target = target.resolve()
     manifest = doctor.read_manifest(target)
@@ -608,6 +708,15 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
     if ref is not None and (not isinstance(ref, str) or not re.fullmatch(r"[\w][\w./-]*", ref) or ".." in ref):
         raise ValueError(f"无效的来源 ref {ref!r}")
 
+    if "startup" in manifest:
+        if not configs:
+            raise ValueError("需提供可信模板来源复查升级状态")
+        comparison = diff_component(target, role, normalized_commit, configs, mode)
+        if (comparison["startup"]["write_blocked"] or comparison["conflicts"]
+                or any(comparison["safe_sync"].values())
+                or any(Path(item["path"]).name == "startup.json" and
+                       item["ours_sha256"] != item["target_sha256"] for item in comparison["merge_files"])):
+            raise ValueError("升级仍有冲突、待同步文件或未合并的启动声明，保留原来源")
     spec = contract(part["template"])
     repo_key = spec["source_repo"]
     repo_roles = [r for r, item in components.items() if contract(item["template"])["source_repo"] == repo_key]

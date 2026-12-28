@@ -85,3 +85,86 @@ class StartupCLI(CommandCase):
         self.assertIn("AGENT_BRIDGE_TOKEN", data["requirements"]["new_configuration"])
         self.assertNotIn("backend", data["requirements"])
         self.assertIn("business:agent:use", data["requirements"]["manual_permissions"])
+
+    def test_upgrade_reports_required_delta_and_preserves_published_revision(self):
+        from project_init.plan import MANIFEST, project_plan
+        from test_startup_scripts import declaration, setting
+
+        spec = declaration("python-backend", [])
+        folder = self.app / "python-backend-template"
+        revision = Path("src/app/db/versions/0001.py")
+        from project_init.common import write_text
+        write_text(folder / revision, "initial")
+        write_json(folder / "startup.json", spec)
+        self.commit()
+        base = git(self.app, "rev-parse", "HEAD")
+        plan = project_plan(self.root, "Demo", "python-backend", project_id="previous")
+        plan["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": base}
+        plan["startup"] = {"schema_version": 1}
+        plan["components"]["backend"]["source_commit"] = base
+        write_json(self.root / MANIFEST, plan)
+        component = self.root / "services/backend"
+        write_json(component / "startup.json", spec)
+        write_text(component / revision, "initial")
+        spec["inputs"] = [setting("NEW_SECRET")]
+        spec["database"]["revisions"] = [dict(domain="app", **{"from": "one", "to": "two"})]
+        write_json(folder / "startup.json", spec)
+        write_text(folder / revision, "unexpected mutation")
+        self.commit()
+        args = ["backend", "--target", self.root, "--sources", self.sources]
+        report = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertEqual(report["startup"]["new_required"][0]["key"], "NEW_SECRET")
+        self.assertIn("immutable_revision", [item["reason"] for item in report["conflicts"]])
+        self.cli("template-sync", *args, "--to", "HEAD", "--adopt-template", ok=False)
+        self.assertEqual((component / revision).read_text(), "initial")
+
+    def test_light_upgrade_uses_source_lists_not_project_exceptions(self):
+        from project_init.plan import MANIFEST, project_plan
+        from project_init.common import write_text
+        from test_startup_scripts import declaration
+
+        plan = project_plan(self.root, "Demo", "react-frontend", ["agent"], project_id="demo", agent_entries=["api"])
+        plan["startup"] = {"schema_version": 1}
+        plan["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": None}
+        spec = declaration("agent", [])
+        owned = "app/business/light/service.py"
+        customized = "app/business/light/api.py"
+        ledger = "app/business/light/ledger.py"
+        spec["upgrade"]["light_managed"] = [owned, customized]
+        folder = self.app / "backend"
+        write_json(folder / "startup.json", spec)
+        component = self.root / "services/agent"
+        for path in (owned, customized, ledger):
+            write_text(folder / path, "base")
+            write_text(component / path, "base")
+        self.commit()
+        base = git(self.app, "rev-parse", "HEAD")
+        plan["components"]["agent"]["source_commit"] = base
+        plan["sources"]["repos"]["agent"] = {"mode": "local", "ref": "main", "url": "", "commit": base}
+        write_json(self.root / MANIFEST, plan)
+        added = "app/business/light/client.py"
+        spec["upgrade"]["light_managed"].append(added)
+        write_text(folder / added, "new file")
+        write_json(folder / "startup.json", spec)
+        spec["upgrade"]["light_managed"].append(ledger)
+        write_json(component / "startup.json", spec)
+        write_text(component / customized, "custom")
+        for path in (owned, customized, ledger):
+            write_text(folder / path, "new")
+        self.commit()
+        write_json(self.sources, {"agent": {"local_path": str(self.app)}, "source_mode": "local"})
+        args = ["agent", "--target", self.root, "--sources", self.sources]
+        report = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertIn("services/agent/" + owned, report["safe_sync"]["replace"])
+        self.assertIn("services/agent/" + customized, [v["path"] for v in report["conflicts"]])
+        self.cli("template-sync", *args, "--to", "HEAD", "--adopt-template", ok=False)
+        self.cli("template-sync", *args, "--to", "HEAD")
+        self.assertEqual((component / owned).read_text(), "new")
+        self.assertEqual((component / customized).read_text(), "custom")
+        self.assertEqual((component / ledger).read_text(), "base")
+        self.assertEqual((component / added).read_text(), "new file")
+        again = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertNotIn("services/agent/" + added, [v["path"] for v in again["conflicts"]])
+        write_text(component / added, "business")
+        again = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertIn("services/agent/" + added, [v["path"] for v in again["conflicts"]])

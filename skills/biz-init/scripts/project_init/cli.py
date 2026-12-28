@@ -63,6 +63,8 @@ def parser():
     fin = sub.add_parser("template-finalize", help="升级验证通过后原子更新项目清单与组件来源元数据（输出 JSON）")
     fin.add_argument("role", help="组件角色，如 frontend、backend、agent、algorithm")
     fin.add_argument("--target", type=Path, default=Path.cwd())
+    fin.add_argument("--sources", type=Path)
+    fin.add_argument("--source-mode", choices=("local", "git"))
     fin.add_argument("--commit", required=True, help="已对齐的目标模板完整 40/64 位 commit SHA")
     fin.add_argument("--ref", help="可选：同步更新来源分支/tag 名称")
     fin.add_argument("--dry-run", action="store_true")
@@ -214,8 +216,11 @@ def main(argv=None):
             return 0
         if args.command == "template-finalize":
             root = args.target.resolve()
+            manifest = doctor.read_manifest(root)
+            configs = resolved_sources(args.sources)[1] if "startup" in manifest else None
             result = template_diff.finalize_component(
                 root, args.role, args.commit, ref=args.ref, dry_run=args.dry_run,
+                configs=configs, mode=args.source_mode or manifest["sources"]["mode"],
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
