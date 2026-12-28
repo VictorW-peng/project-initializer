@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 .env.*.local
+.startup/
 *.log
 *.pid
 .runtime/

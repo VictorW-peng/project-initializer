@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from project_init.common import read_json, write_json, write_text
 from project_init.plan import project_plan
@@ -220,3 +221,183 @@ if [[ -f fail-$1 ]]; then exit 1; fi
             self.assertNotIn("DATABASE_MIGRATION_CREDENTIAL_FILE", text)
             self.assertNotIn("FIRST_ADMIN_FILE", text)
         self.assertIn("auto", (self.root / "deploy/README.md").read_text("utf8"))
+
+    @unittest.skipUnless(WINDOWS, "Windows service entry")
+    def test_windows_environment_and_native_common(self):
+        from project_init.source import git
+        from template_sources import require_repo
+        common = git(require_repo("app"), "show", "HEAD:java-backend-template/scripts/windows/common.ps1")
+        write_text(self.backend / "scripts/windows/common.ps1", common)
+        script = self.backend / "service.ps1"
+        write_text(script, script.read_text().replace("param($action, $environment)", """
+param($action, $environment)
+. "$PSScriptRoot/scripts/windows/common.ps1"
+if ($env:FIRST_ADMIN_FILE -or $env:DATABASE_MIGRATION_CREDENTIAL_FILE -or $env:OTHER_SECRET) { exit 3 }
+"""))
+        env = dict(DATABASE__URL="DO_NOT_PRINT", FIRST_ADMIN_FILE="DO_NOT_PRINT",
+                   DATABASE_MIGRATION_CREDENTIAL_FILE="DO_NOT_PRINT", OTHER_SECRET="DO_NOT_PRINT")
+        self.invoke("install", **env)
+        self.invoke("setup", **env)
+        self.invoke("check", **env)
+        self.invoke("dev", "start", **env)
+        self.assertIn("prepare local", (self.backend / "events").read_text())
+
+    @unittest.skipUnless(WINDOWS, "Windows launcher")
+    def test_unavailable_py_falls_back_to_path(self):
+        shutil.copyfile(shutil.which("where.exe"), self.root.parent / "py.exe")
+        write_text(self.backend / "installed", "yes")
+        self.invoke("check", PATH=str(self.root.parent) + os.pathsep + os.environ["PATH"], DATABASE__URL="fixture")
+
+    @unittest.skipUnless(WINDOWS and os.environ.get("JAVA_HOME"), "JDK via JAVA_HOME")
+    def test_java_home_without_path(self):
+        import sys
+        data = declaration("java-backend", [])
+        data["tools"] = [{"name": "java", "version": "17"}]
+        self.generate("java-backend")
+        write_json(self.backend / "startup.json", data)
+        write_text(self.backend / "installed", "yes")
+        self.invoke("check", PATH=os.pathsep.join([str(Path(sys.executable).parent), str(Path(POWERSHELL).parent),
+                                                  os.environ["SystemRoot"] + "/System32"]))
+
+    def test_python_service_custom_http_receipt(self):
+        self.generate("python-service")
+        path = self.backend / "startup.json"
+        data = read_json(path)
+        data["actions"].remove("check")
+        write_json(path, data)
+        venv = self.root.parent / "custom venv"
+        write_text(venv / ("Scripts/python.exe" if WINDOWS else "bin/python"), "")
+        write_text(venv / ".service-mode", "cli")
+        self.invoke("check", SERVICE_VENV=str(venv), code=1)
+        write_text(venv / ".service-mode", "http\n")
+        self.invoke("check", SERVICE_VENV=str(venv))
+
+    def service(self, role, target="native", env="local"):
+        import runpy
+        import sys
+        from types import SimpleNamespace
+
+        with patch.object(sys, "path", [str(self.root / "scripts"), *sys.path]):
+            runner = runpy.run_path(str(self.root / "scripts/startup.py"))
+        args = SimpleNamespace(target=target, environment=env, action="setup")
+        return runner["Service"](role, args, read_json(self.root / "scripts/startup.schema.json"))
+
+    def test_target_only_for_selected_postgresql(self):
+        inputs = [setting(key, agent=True, when={"storage": ["postgresql"]},
+                          sources={"native": ["process", "environment_private"],
+                                   "compose": ["container_process", "container_private"]})
+                  for key in ("DATABASE_TARGET_FILE", "POSTGRESQL_DATABASE_URL")]
+        self.generate("none", ["agent"], {"agent": inputs})
+        service = self.service("agent")
+        service.resolve()
+        self.assertNotIn("DATABASE_TARGET_FILE", service.values)
+        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL="", DATABASE_TARGET_FILE=""):
+            service.resolve()
+            self.assertEqual(service.conditions()["storage"], "sqlite")
+            self.assertNotIn("DATABASE_TARGET_FILE", service.active)
+        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL="fixture"):
+            service.resolve()
+            self.assertEqual(service.values["DATABASE_TARGET_FILE"], ".startup/local.json")
+        with patch.dict(os.environ, POSTGRESQL_DATABASE_URL="fixture", DATABASE_TARGET_FILE="explicit.json"):
+            service.resolve()
+            self.assertEqual(service.values["DATABASE_TARGET_FILE"], "explicit.json")
+        self.generate("react-frontend", ["agent"], {"agent": inputs})
+        for target in ("native", "compose"):
+            service = self.service("agent", target)
+            write_text(service.private, "POSTGRESQL_DATABASE_URL=postgresql+asyncpg://u@db/demo")
+            service.resolve()
+            self.assertTrue(service.collect())
+            self.assertEqual(service.additions["DATABASE_TARGET_FILE"], ".startup/local.json")
+
+    def test_compose_persists_pending_and_filters_loopback(self):
+        keys = ["XJ_FIRST_VISIT", "OPENAI_BASE_URL"]
+        inputs = [setting(key, agent=True, kind="string", sensitive=False,
+                          required="blocking" if key == keys[0] else "deferred",
+                          sources={"compose": ["container_process", "container_private", "environment_private"]})
+                  for key in keys]
+        self.generate("react-frontend", ["agent"], {"agent": inputs}, login_mode="xinjing")
+        service = self.service("agent", "compose")
+        write_text(service.native_private, "OPENAI_BASE_URL=http://localhost:8080")
+        service.resolve()
+        self.assertTrue(service.collect())
+        self.assertEqual(service.additions, {"XJ_FIRST_VISIT": "pending"})
+        write_text(service.private, "OPENAI_BASE_URL=http://127.0.0.1:8080")
+        service.resolve()
+        self.assertFalse(service.collect())
+
+    def test_external_compose_endpoint_is_saved_only_if_reachable(self):
+        self.generate("react-frontend", inputs={"frontend": [setting(
+            "API_PROXY_TARGET", kind="url", sensitive=False,
+            sources={"compose": ["container_process", "container_private"]})]})
+        service = self.service("frontend", "compose")
+        with patch.dict(os.environ, FRONTEND_CONTAINER_API_PROXY_TARGET="https://external.test"):
+            service.resolve()
+            self.assertTrue(service.collect())
+            self.assertEqual(service.additions["API_PROXY_TARGET"], "https://external.test")
+        service.resolve()
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input", return_value="http://localhost"):
+            with self.assertRaisesRegex(ValueError, "API_PROXY_TARGET"):
+                service.collect()
+
+    def test_login_first_visit_precedence_before_conditional_inputs(self):
+        role = setting("XJ_BASE_ROLE_KEY", when={"first_visit": ["base_role"]},
+                       sources={"native": ["process", "environment_private", "private"],
+                                "compose": ["container_process", "container_private", "environment_private", "private"]})
+        for base in ("java-react", "python-react"):
+            self.generate(base, inputs={"backend": [role]}, login_mode="xinjing")
+            write_text(self.backend / ".env.private", "XJ_FIRST_VISIT=base_role")
+            for target in ("native", "compose"):
+                service = self.service("backend", target)
+                service.resolve()
+                self.assertIn("XJ_BASE_ROLE_KEY", service.active)
+                write_text(service.private, "XJ_FIRST_VISIT=invalid")
+                with self.assertRaisesRegex(ValueError, "XJ_FIRST_VISIT"):
+                    service.resolve()
+                with patch.dict(os.environ, XJ_FIRST_VISIT="prelinked", BACKEND_CONTAINER_XJ_FIRST_VISIT="pending"):
+                    service.resolve()
+                    self.assertNotIn("XJ_BASE_ROLE_KEY", service.active)
+                service.private.unlink()
+
+    def test_independent_test_database_selection(self):
+        self.generate("python-backend", inputs={"backend": [setting("DATABASE_MIGRATION_MODE", required="optional")]})
+        service = self.service("backend", env="test")
+        for interactive, answer, expected in [(True, "y", "auto"), (True, "n", None), (False, "y", None)]:
+            service.resolve()
+            with patch("sys.stdin.isatty", return_value=interactive), patch("sys.stderr.isatty", return_value=True), \
+                    patch("builtins.input", return_value=answer) as ask:
+                self.assertTrue(service.collect())
+                self.assertEqual(ask.call_count, int(interactive))
+                self.assertEqual(service.additions.get("DATABASE_MIGRATION_MODE"), expected)
+        write_text(service.private, "DATABASE_MIGRATION_MODE=validate")
+        service.resolve()
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input") as ask:
+            self.assertTrue(service.collect())
+            ask.assert_not_called()
+            self.assertFalse(service.additions)
+
+    def test_dev_compose_only_prepare_can_update_service_target(self):
+        cases = [("react-frontend", ["agent"], "agent", "/service/backend/.startup", ".startup", "app.startup"),
+                 ("java-react", [], "backend", "/app/.runtime/targets", ".runtime/targets", "prepare"),
+                 ("python-react", [], "backend", "/app/.runtime/targets", ".runtime/targets", "scripts/container.sh")]
+        for base, caps, role, target, directory, command in cases:
+            self.generate(base, caps, login_mode="xinjing")
+            deploy = self.root / "deploy"
+            binding = f"../services/{role}/{directory}:{target}"
+            web = (deploy / "compose.dev.yaml").read_text("utf8")
+            prepare = (deploy / "compose.prepare.yaml").read_text("utf8")
+            self.assertEqual(web.count(binding + ":ro"), 1)
+            self.assertNotIn(binding + ":rw", web)
+            self.assertEqual(prepare.count(binding + ":rw"), 1)
+            self.assertIn(command, prepare)
+            self.assertNotIn(".env.", prepare)
+            self.assertNotIn("FIRST_ADMIN_FILE", web)
+            keys = (deploy / "compose.xinjing.yaml").read_text("utf8")
+            self.assertIn("XJ_PUBLIC_KEY_HOST_FILE", keys)
+            self.assertIn("read_only: true", keys)
+            self.assertEqual(keys.count("target:"), 1)
+            self.assertNotIn("xinjing.pem", prepare)
+        self.generate("none", ["agent"])
+        self.assertNotIn(".startup", (deploy / "compose.dev.yaml").read_text("utf8"))
+        self.assertIn(".startup:/service/backend/.startup:ro", (deploy / "compose.agent-postgres.yaml").read_text("utf8"))

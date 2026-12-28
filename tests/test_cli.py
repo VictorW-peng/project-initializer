@@ -528,6 +528,13 @@ class IntegrationTests(CommandCase):
                     private = service / ".env.local"
                     private.write_text("MODEL_NAME=local\n")
                     self.cli("doctor", self.root)
+                    binding = service / ".startup/local.json"
+                    write_json(binding, {})
+                    ignored = git(self.root, "check-ignore", "--", binding.relative_to(self.root).as_posix())
+                    self.assertEqual(Path(ignored.strip()).name, "local.json")
+                    git(self.root, "add", "-f", str(binding))
+                    self.assertIn(".startup", self.cli("doctor", self.root, ok=False))
+                    git(self.root, "rm", "--cached", "-q", "--", str(binding))
                     git(self.root, "add", "-f", str(private))
                     self.cli("doctor", self.root, ok=False)
 

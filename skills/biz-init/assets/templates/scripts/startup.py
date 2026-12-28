@@ -20,12 +20,12 @@ import re
 import shutil
 import subprocess
 
-from startup_contract import MODEL, load
+from startup_contract import MODEL, SOURCE_ORDER, load
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAN = {}  # @PLAN@
 WINDOWS = os.name == "nt"
-TOOLS = {"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "PROGRAMFILES",
+TOOLS = {"OS", "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "PROGRAMFILES",
          "PROGRAMFILES(X86)", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
          "HOME", "USER", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LANG", "LC_ALL", "TERM",
          "JAVA_HOME", "M2_HOME", "MAVEN_HOME", "UV_BIN", "UV_CACHE_DIR", "SERVICE_VENV", "PSMODULEPATH"}
@@ -95,7 +95,10 @@ def has_tool(tool):
     name = {"jdk": "javac", "maven": "mvn", "nodejs": "node"}.get(name, name)
     if name not in {"java", "javac", "mvn", "node", "npm", "uv", "git", "curl", "flock", "setsid", "bash"}:
         return False
-    binary = shutil.which(os.environ.get("UV_BIN", name) if name == "uv" else name)
+    if name in ("java", "javac") and os.environ.get("JAVA_HOME"):
+        binary = shutil.which(str(Path(os.environ["JAVA_HOME"]) / "bin" / name))
+    else:
+        binary = shutil.which(os.environ.get("UV_BIN", name) if name == "uv" else name)
     if not binary:
         return False
     if tool["version"] == "required":
@@ -275,7 +278,7 @@ class Service:
         app = PLAN["wiring"].get("application", {})
         storage = "postgresql" if self.data["database"] else "none"
         if self.role == "agent" and app.get("session_owner") != "agent" and not any(
-                key in self.values for key in ("POSTGRESQL_DATABASE_URL", "DATABASE_TARGET_FILE")):
+                self.values.get(key) for key in ("POSTGRESQL_DATABASE_URL", "DATABASE_TARGET_FILE")):
             storage = "sqlite"
         if self.values.get("DATABASE__URL", "").startswith("oracle"):
             storage = "oracle"
@@ -311,6 +314,9 @@ class Service:
             for source in item["sources"].get(self.args.target, []):
                 layer = self.layers.get(source, {})
                 if key in layer:
+                    if (self.args.target == "compose" and source in ("environment_private", "private", "public")
+                            and not reachable(key, layer[key])):
+                        break
                     self.values[key], self.origins[key] = layer[key], source
                     break
         if self.template == "java-backend" and self.env == "local":
@@ -319,12 +325,24 @@ class Service:
             if self.origins.get(key) in ("process", "environment_private", "private") and self.values[key] != expected:
                 raise ValueError(f"{self.role} {key} conflict ({self.origins[key]})")
         if self.fixed.get("XJ_ENTRY_ENABLED") == "true":
-            self.values.setdefault("XJ_FIRST_VISIT", "pending")
-            for key in ("XJ_FIRST_VISIT", "XJ_LOCAL_MEMBER_IDS", "XJ_BASE_ROLE_KEY"):
-                if self.args.target == "native" and key in os.environ:
-                    self.fixed[key] = os.environ[key]
+            visit = "XJ_FIRST_VISIT"
+            if not any(item["key"] == visit for item in self.data["inputs"]):
+                for source in SOURCE_ORDER[self.args.target]:
+                    if visit in self.layers.get(source, {}):
+                        self.values[visit], self.origins[visit] = self.layers[source][visit], source
+                        break
+            self.values.setdefault(visit, "pending")
+            if self.values[visit] not in ("pending", "prelinked", "base_role"):
+                raise ValueError(f"{self.role} XJ_FIRST_VISIT invalid")
+            if self.args.target == "native":
+                if "XJ_LOCAL_MEMBER_IDS" in os.environ:
+                    self.fixed["XJ_LOCAL_MEMBER_IDS"] = os.environ["XJ_LOCAL_MEMBER_IDS"]
+                if visit not in self.origins or self.origins[visit] != "public":
+                    self.fixed[visit] = self.values[visit]
         self.values.update(self.fixed)
         conditions = self.conditions()
+        if self.role == "agent" and conditions["storage"] == "postgresql":
+            self.values.setdefault("DATABASE_TARGET_FILE", f".startup/{self.env}.json")
         for item in self.data["inputs"]:
             if (item["scope"] in ("runtime", "public") and self.args.target in item["sources"]
                     and all(conditions[k] in v for k, v in item["when"].items())):
@@ -333,10 +351,22 @@ class Service:
     def collect(self):
         self.additions = self.paired.copy()
         ok = True
+        if self.role == "agent" and "DATABASE_TARGET_FILE" in self.active and "DATABASE_TARGET_FILE" not in self.origins:
+            if self.conditions()["light"] == "true" or self.origins.get("POSTGRESQL_DATABASE_URL") != "process":
+                self.additions["DATABASE_TARGET_FILE"] = self.values["DATABASE_TARGET_FILE"]
         if self.args.target == "compose":
-            for key in self.active:
-                if self.origins.get(key) in ("environment_private", "private") and key not in self.fixed:
-                    if not invalid(self.active[key], self.values[key]):
+            if self.fixed.get("XJ_ENTRY_ENABLED") == "true" and "XJ_FIRST_VISIT" not in self.layers["container_private"]:
+                self.additions["XJ_FIRST_VISIT"] = self.values["XJ_FIRST_VISIT"]
+            for key, item in self.active.items():
+                origin = self.origins.get(key)
+                if origin in ("container_private", "container_process") and not reachable(key, self.values[key]):
+                    print(f"[FAIL] {self.role} {key} container_address ({origin}); correct the source")
+                    ok = False
+                    continue
+                if key in self.fixed or key in self.layers["container_private"]:
+                    continue
+                if origin in ("environment_private", "private") or (origin == "container_process" and key == "API_PROXY_TARGET"):
+                    if not invalid(item, self.values[key]):
                         self.additions[key] = self.values[key]
         for key, item in self.active.items():
             if item["required"] != "blocking" or key in MODEL or key == "DATABASE_TARGET_FILE":
@@ -367,9 +397,18 @@ class Service:
                 value = connection(key)
             else:
                 value = prompt(f"{self.role} {key} ({item['purpose']})", item["sensitive"] or item["kind"] == "secret")
-            if invalid(item, value):
+            if invalid(item, value) or (self.args.target == "compose" and not reachable(key, value)):
                 raise ValueError(f"{key} invalid")
             self.additions[key] = value
+        mode = "DATABASE_MIGRATION_MODE"
+        if (ok and self.env == "test" and self.args.target == "native" and self.conditions()["storage"] == "postgresql"
+                and mode in self.active and mode not in self.values
+                and "environment_private" in self.active[mode]["sources"]["native"]
+                and sys.stdin.isatty() and sys.stderr.isatty()):
+            answer = input(f"{self.role}: independent test database? Enable auto migration after target "
+                           "verification during prepare [y/N] ")
+            if answer.strip().lower() in ("y", "yes"):
+                self.additions[mode] = "auto"
         return ok
 
     def invoke(self, action):
@@ -396,11 +435,18 @@ class Service:
             env.update(self.fixed)
         if action == "prepare" and (not entry or action not in self.data["actions"]):
             raise ProtocolError(f"{self.role} prepare entry missing")
+        # A cold Agent check validates the full locked dependency graph and imports the application.
+        timeout = 180 if self.role == "agent" else 30
         result = subprocess.run([*command, str(path), *args], cwd=self.folder, env=env,
-                                capture_output=action == "check", timeout=30 if action == "check" else None)
+                                capture_output=action == "check", timeout=timeout if action == "check" else None)
         return result.returncode == 0
 
     def installed(self):
+        if self.template == "python-service":
+            venv = self.folder / (os.environ.get("SERVICE_VENV") or (".venv-windows" if WINDOWS else ".venv"))
+            marker = venv / ".service-mode"
+            return ((venv / ("Scripts/python.exe" if WINDOWS else "bin/python")).is_file()
+                    and marker.is_file() and marker.read_text("utf-8-sig").strip() == "http")
         if "check" in self.data["actions"]:
             return self.invoke("check")
         if self.role == "frontend":
@@ -445,6 +491,11 @@ class Service:
                       f"({self.origins.get(key, self.private.name)}) {item['remedy']}")
                 ok &= not block
         if self.args.target == "compose":
+            if self.role == "agent":
+                for key in ("DATABASE_TARGET_FILE", "XJ_FIRST_VISIT"):
+                    if key in self.active and key not in self.layers["container_private"]:
+                        print(f"[FAIL] agent {key} run setup --target compose")
+                        ok = False
             external = self.role == "frontend" and "API_PROXY_TARGET" not in self.fixed
             if external and "API_PROXY_TARGET" not in self.layers["container_private"]:
                 print(f"[FAIL] frontend set API_PROXY_TARGET in {self.private.name} for Compose")

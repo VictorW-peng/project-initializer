@@ -337,6 +337,35 @@ def bridge_environment(manifest, role, environment):
     return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
 
 
+def _binding(item):
+    folder = ".startup" if item["template"] == "agent" else ".runtime/targets"
+    mount = "/service/backend" if item["template"] == "agent" else "/app"
+    context = ".." if item["dir"] == "." else "../" + item["dir"]
+    return f"{context}/{folder}:{mount}/{folder}"
+
+
+def _dev_overrides(deploy, manifest):
+    commands = {"agent": '[".venv/bin/python", "-m", "app.startup", "prepare", "local"]',
+                "python-backend": '["sh", "scripts/container.sh", "/app/.venv", "prepare"]',
+                "java-backend": '["prepare"]'}
+    prepare = []
+    for role, item in manifest["components"].items():
+        if item["template"] not in commands:
+            continue
+        mount = _binding(item)
+        prepare.append(f'  {role}:\n    command: {commands[item["template"]]}\n    volumes:\n      - "{mount}:rw"\n')
+        if role == "agent" and not is_light(manifest):
+            write_text(deploy / "compose.agent-postgres.yaml", f'services:\n  agent:\n    volumes:\n      - "{mount}:ro"\n')
+    if prepare:
+        write_text(deploy / "compose.prepare.yaml", "services:\n" + "".join(prepare))
+    owner = xinjing.owner(manifest)
+    if owner:
+        write_text(deploy / "compose.xinjing.yaml", f"services:\n  {owner}:\n    volumes:\n"
+                   '      - type: bind\n        source: "${XJ_PUBLIC_KEY_HOST_FILE:?Set public key file}"\n'
+                   '        target: /run/keys/xinjing.pem\n        read_only: true\n'
+                   '        bind:\n          create_host_path: false\n')
+
+
 def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
     components = manifest["components"]
     services = ["services:\n"]
@@ -421,6 +450,8 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
             if dev:
                 block.append("      start_period: 30s\n")
                 block.append(f'    volumes:\n      - "{context}/.agent-workspace:/service/workspace"\n')
+                if startup and is_light(manifest):
+                    block.append(f'      - "{_binding(item)}:ro"\n')
             else:
                 block.append("    volumes:\n      - agent_workspace:/service/workspace\n")
             block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
@@ -485,6 +516,8 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
             block.append(f'      {port_key}: "{internal}"\n')
             block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
         if startup:
+            if dev and role == "backend":
+                block.append(f'    volumes:\n      - "{_binding(item)}:ro"\n')
             identity = f'      PROJECT_ID: "{manifest["project"]["id"]}"\n'
             if not dev:
                 identity += '      DATABASE_MIGRATION_MODE: "validate"\n'
@@ -589,6 +622,7 @@ def render(root: Path, manifest: dict) -> None:
     _documents(root, manifest, components)
     _scripts(root / "scripts", manifest, components)
     if "startup" in manifest:
+        _dev_overrides(root / "deploy", manifest)
         _merge(root / "deploy/README.md", _template("deploy/startup.md"))
     write_text(root / "deploy/compose.yaml", _compose(manifest, "production", project["public_path"]))
     write_text(root / "deploy/compose.dev.yaml", _compose(manifest, "local", project["public_path"]))

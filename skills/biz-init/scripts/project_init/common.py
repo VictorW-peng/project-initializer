@@ -14,7 +14,7 @@ ENVIRONMENTS = ("local", "test", "production")
 BLOCKED = {
     ".git", ".scratch", "node_modules", ".venv", ".venv-windows", "target", "dist",
     "coverage", "playwright-report", "test-results", "__pycache__", ".pytest_cache",
-    ".ruff_cache", ".mypy_cache", ".runtime", ".agent-workspace", ".idea", ".codex-temp",
+    ".ruff_cache", ".mypy_cache", ".runtime", ".startup", ".agent-workspace", ".idea", ".codex-temp",
     ".cache", ".tox", ".storage", "logs", "build", "htmlcov", ".gradle",
 }
 
