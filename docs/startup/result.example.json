@@ -1,0 +1,16 @@
+{
+  "protocol": 1,
+  "service": "python-backend",
+  "environment": "local",
+  "phase": "prepare",
+  "status": "ok",
+  "code": "ok",
+  "missing": [],
+  "next": "start",
+  "databaseState": "validated",
+  "adminState": "ready",
+  "verified": [
+    "database",
+    "admin"
+  ]
+}

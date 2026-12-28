@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "const": 1
+    },
+    "service": {
+      "enum": [
+        "react-frontend",
+        "java-backend",
+        "python-backend",
+        "java-service",
+        "python-service",
+        "agent"
+      ]
+    },
+    "environment": {
+      "enum": [
+        "local",
+        "test",
+        "production"
+      ]
+    },
+    "phase": {
+      "enum": [
+        "check",
+        "install",
+        "prepare",
+        "db-inspect",
+        "db-prepare",
+        "db-validate",
+        "db-migrate",
+        "admin-init",
+        "start",
+        "stop",
+        "status"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "pending",
+        "blocked",
+        "failed"
+      ]
+    },
+    "code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remedy": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "key",
+          "reason",
+          "source",
+          "remedy"
+        ],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "next": {
+      "type": "string"
+    },
+    "databaseState": {
+      "type": "string",
+      "minLength": 1
+    },
+    "adminState": {
+      "enum": [
+        "not_applicable",
+        "unknown",
+        "pending",
+        "ready",
+        "blocked"
+      ]
+    },
+    "verified": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "protocol",
+    "service",
+    "environment",
+    "phase",
+    "status",
+    "code",
+    "missing",
+    "next",
+    "databaseState",
+    "adminState",
+    "verified"
+  ],
+  "additionalProperties": false
+}

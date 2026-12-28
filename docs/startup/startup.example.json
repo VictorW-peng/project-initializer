@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "template": "python-service",
+  "profile": "service",
+  "tools": [
+    {
+      "name": "python",
+      "version": "3.13.x"
+    },
+    {
+      "name": "uv",
+      "version": "required"
+    }
+  ],
+  "actions": [
+    "install",
+    "start",
+    "stop",
+    "status"
+  ],
+  "inputs": [],
+  "identity": [],
+  "database": null,
+  "upgrade": {
+    "light_managed": [],
+    "business_roots": []
+  }
+}
