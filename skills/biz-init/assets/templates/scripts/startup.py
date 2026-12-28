@@ -207,19 +207,51 @@ class Service:
             self.fixed["PROJECT_ID"] = PLAN["project"]["id"]
             self.fixed["APP__ENV" if self.template == "python-backend" else "APP_ENV"] = self.env
         self.layers = {}
+        self.paired = {}
+        app = PLAN["wiring"].get("application", {})
+        if role == app.get("session_owner"):
+            self.fixed["AUTH_LOGIN_MODE"] = app.get("login_mode", "local")
+            if app.get("login_mode") == "xinjing":
+                self.fixed["XJ_ENTRY_ENABLED"] = "true"
+        if role == "agent" and app.get("session_owner") == "agent":
+            port = PLAN["components"]["frontend"]["ports"]["http"]
+            suffix = "" if port == 80 else f":{port}"
+            self.fixed.update(AGENT_AUTH_MODE="required", AGENT_LIGHT_ENABLED="true", AGENT_BRIDGE_ENABLED="false",
+                              AGENT_API_PREFIX="/api/agent", AUTH__COOKIE_PATH=PLAN["project"]["public_path"] + "api",
+                              AUTH__WEB_ORIGINS=f"http://127.0.0.1{suffix},http://localhost{suffix}")
+        bridge = PLAN["wiring"].get("agent_bridge")
+        if role == "agent":
+            self.fixed.update(AGENT_ID=PLAN["project"]["id"] + "-agent", SERVER_PORT=str(self.part["ports"]["http"]))
+            if bridge:
+                port = PLAN["components"]["backend"]["ports"]["http"]
+                self.fixed.update(AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="true",
+                                  AGENT_API_PREFIX="/api", AGENT_LIGHT_ENABLED="false",
+                                  AGENT_BRIDGE_BASE_URL=f"http://127.0.0.1:{port}",
+                                  AGENT_BRIDGE_COOKIE_NAME=f"app_session_{PLAN['project']['id']}-backend_{self.env}")
+        if role == "backend" and bridge:
+            self.fixed.update(AGENT_BRIDGE_APP_ID=PLAN["project"]["id"] + "-agent", AGENT_BRIDGE_ENABLED="true")
         self.private = self.folder / (f".env.{self.env}" if role == "agent" else f".env.{self.env}.local")
 
     def conditions(self):
         app = PLAN["wiring"].get("application", {})
+        storage = "postgresql" if self.data["database"] else "none"
+        if self.role == "agent" and app.get("session_owner") != "agent" and not any(
+                key in self.values for key in ("POSTGRESQL_DATABASE_URL", "DATABASE_TARGET_FILE")):
+            storage = "sqlite"
+        if self.values.get("DATABASE__URL", "").startswith("oracle"):
+            storage = "oracle"
         return dict(environment=self.env, target=self.args.target, role=self.role,
                     session_owner=app.get("session_owner", "none"), login_mode=app.get("login_mode", "local"),
                     light=str(app.get("session_owner") == "agent").lower(),
                     bridge=str(bool(PLAN["wiring"].get("agent_bridge"))).lower(),
                     cache=self.values.get("CACHE_TYPE", "database"), first_visit=self.values.get("XJ_FIRST_VISIT", "pending"),
-                    storage="postgresql" if self.data["database"] else "none",
+                    storage=storage,
                     migration_mode=self.values.get("DATABASE_MIGRATION_MODE", "validate"), action=self.args.action)
 
     def resolve(self):
+        self.active.clear()
+        self.values.clear()
+        self.origins.clear()
         self.original = safe(self.private).read_bytes() if self.private.exists() else None
         self.layers = {"process": os.environ, "environment_private": settings(self.private)}
         if self.role != "agent":
@@ -239,6 +271,10 @@ class Service:
         for key, expected in self.fixed.items():
             if self.origins.get(key) in ("process", "environment_private", "private") and self.values[key] != expected:
                 raise ValueError(f"{self.role} {key} conflict ({self.origins[key]})")
+        if self.fixed.get("XJ_ENTRY_ENABLED") == "true":
+            for key in ("XJ_FIRST_VISIT", "XJ_LOCAL_MEMBER_IDS", "XJ_BASE_ROLE_KEY"):
+                if key in os.environ:
+                    self.fixed[key] = os.environ[key]
         self.values.update(self.fixed)
         conditions = self.conditions()
         for item in self.data["inputs"]:
@@ -247,13 +283,13 @@ class Service:
                 self.active[item["key"]] = item
 
     def collect(self):
-        self.additions = {}
+        self.additions = self.paired.copy()
         ok = True
         for key, item in self.active.items():
             if item["required"] != "blocking" or key in MODEL or key == "DATABASE_TARGET_FILE":
                 continue
             reason = invalid(item, self.values.get(key))
-            if not reason:
+            if key in self.paired or not reason:
                 continue
             if self.origins.get(key) in ("process", "environment_private", "private"):
                 print(f"[FAIL] {self.role} {key} {reason} ({self.origins[key]}); correct the source")
@@ -326,6 +362,13 @@ class Service:
                 ok = False
         for key, item in self.active.items():
             reason = invalid(item, self.values.get(key))
+            if key == "XJ_PUBLIC_KEY_FILE" and not reason and self.args.target == "native":
+                path = self.folder / self.values[key]
+                if not path.is_file() or not os.access(path, os.R_OK):
+                    reason = "unreadable"
+            if key in MODEL and reason:
+                print(f"[deferred] {self.role} {key}: model not configured; sending unavailable.")
+                continue
             if key == "DATABASE_TARGET_FILE" and reason == "missing":
                 print(f"[unverified] {self.role} confirm target during prepare")
                 continue
@@ -338,6 +381,37 @@ class Service:
             print(f"[FAIL] {self.role} not_installed or service check failed; verify install and configuration")
             ok = False
         return ok
+
+
+def bridge(services, setup=False):
+    if not PLAN["wiring"].get("agent_bridge"):
+        return
+    key = "AGENT_BRIDGE_TOKEN"
+    pair = [s for s in services if s.role in ("backend", "agent")]
+    if any(key not in s.active for s in pair):
+        raise ProtocolError("missing AGENT_BRIDGE_TOKEN declaration")
+    stored = {}
+    for service in pair:
+        for name in ("container_private", "environment_private", "private"):
+            layer = service.layers.get(name, {})
+            if key in layer:
+                stored[service.role] = layer[key]
+                break
+    if len(set(stored.values())) > 1:
+        raise ValueError("AGENT_BRIDGE_TOKEN conflict: backend and agent private sources")
+    if len(pair) < 2:
+        return
+    effective = {s.values[key] for s in pair if key in s.values}
+    if len(effective) > 1:
+        raise ValueError("AGENT_BRIDGE_TOKEN conflict: backend and agent effective sources")
+    if not setup or any(s.origins.get(key) == "process" for s in pair):
+        return
+    token = next(iter(stored.values())) if stored else secrets.token_urlsafe(48)
+    if not re.fullmatch(r"[!-+\--~]+", token) or invalid(pair[0].active[key], token):
+        raise ValueError("invalid AGENT_BRIDGE_TOKEN in private source")
+    for service in pair:
+        if service.role not in stored:
+            service.paired[key] = token
 
 
 def main():
@@ -356,6 +430,7 @@ def main():
     if args.action == "setup":
         for service in services:
             service.resolve()
+        bridge(services, setup=True)
         if not all([service.collect() for service in services]):
             return 1
         for service in services:
@@ -370,6 +445,7 @@ def main():
             return 0
     for service in services:
         service.resolve()
+    bridge(services)
     if not all([service.check() for service in services]):
         return 1
     if args.action == "setup":
@@ -377,7 +453,7 @@ def main():
     print("[OK] offline check only. Database, administrator, login and conversation unverified.", flush=True)
     if args.action == "start":
         for service in services:
-            if service.data["database"] and not service.invoke("prepare"):
+            if service.conditions()["storage"] == "postgresql" and not service.invoke("prepare"):
                 print(f"[FAIL] {service.role} prepare blocked. Resolve the reported issue and retry dev start.")
                 return 1
         started = []

@@ -131,3 +131,34 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         self.invoke("dev", "start", "test", **env)
         self.assertEqual((self.backend / "events").read_text().splitlines(), ["prepare test", "prepare test", "start test"])
         self.assertEqual((self.folders["frontend"] / "events").read_text().splitlines(), ["start test"])
+
+    def test_bridge_single_secret_scoped_and_conflicting_sources(self):
+        key = "AGENT_BRIDGE_TOKEN"
+        items = {"backend": [setting(key, generate="bridge")],
+                 "agent": [setting(key, agent=True, generate="bridge"), setting("OPENAI_API_KEY", agent=True)]}
+        self.generate("java-react", ["agent"], items)
+        self.invoke("setup", code=0)
+        left = self.backend / ".env.local.local"
+        right = self.folders["agent"] / ".env.local"
+        self.assertTrue(left.is_file() and right.is_file())
+        self.assertTrue(left.read_bytes() == right.read_bytes())
+        self.assertFalse((self.folders["frontend"] / ".env.local.local").exists())
+        write_text(right, key + "=DO_NOT_PRINT")
+        self.assertIn("conflict", self.invoke("check", AGENT_BRIDGE_TOKEN="DO_NOT_PRINT", code=1))
+        self.assertNotEqual(left.stat().st_size, right.stat().st_size)
+
+    def test_light_private_url_login_channel_and_no_model(self):
+        self.generate("react-frontend", ["agent"], {"agent": [
+            setting("POSTGRESQL_DATABASE_URL", agent=True, when={"light": ["true"]}),
+            setting("XJ_PUBLIC_KEY_FILE", kind="file", agent=True, when={"login_mode": ["xinjing"]}),
+            setting("OPENAI_API_KEY", agent=True),
+        ]}, login_mode="xinjing", public_path="/site")
+        agent = self.folders["agent"]
+        write_text(agent / ".env.local", "POSTGRESQL_DATABASE_URL=DO_NOT_PRINT")
+        for folder in self.folders.values():
+            write_text(folder / "installed", "yes")
+        self.assertIn("XJ_PUBLIC_KEY_FILE", self.invoke("check", XJ_PUBLIC_KEY_FILE="missing.pem", code=1))
+        write_text(agent / "fixture.pem", "fixture")
+        self.assertIn("deferred", self.invoke("check", XJ_PUBLIC_KEY_FILE="fixture.pem",
+                                             XJ_KID="test", XJ_AUDIENCE="test", XJ_RESOURCE_CODE="test"))
+        self.assertIn("light_app", (self.root / "docs/STATUS.md").read_text("utf-8"))
