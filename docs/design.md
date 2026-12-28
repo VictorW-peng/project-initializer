@@ -23,7 +23,7 @@
 项目创建和工程技能配置分开进行。初始化器不依赖 Codex，不探测或调用技能。团队可先完成本地开发环境配置，再在业务仓首次使用工程技能前执行一次 `$setup-matt-pocock-skills`，详见第 6.3 节。
 
 ### 1.2 执行环境与边界
-- **运行环境**：Python 3.11+ 标准库 + Git CLI，**无第三方 Python 依赖**。初始化过程不依赖 Node.js、uv、Maven、Docker 或 Bash。
+- **运行环境**：Python 3.13.x 标准库 + Git CLI，**无第三方 Python 依赖**。初始化过程不依赖 Node.js、uv、Maven、Docker 或 Bash。
 - **执行边界**：
   - 命令行新建项目默认使用 `--source-mode local`。双击向导默认使用 Git，可在根 `sources.json` 中切换。
   - 可选 `--source-mode git`，从配置的远端仓库 `main` 分支（或指定 `ref`）浅克隆到临时目录后执行相同的离线装配；

@@ -11,7 +11,7 @@ description: 对话式初始化新的业务系统项目（按可插拔 React 前
 python -B "<skill_dir>/scripts/cli.py" new ...
 ```
 
-（`<skill_dir>` 为本 `SKILL.md` 所在目录；Windows 仅装有 `py` 启动器时可将 `python` 替换为 `py -3`。）
+（`<skill_dir>` 为本 `SKILL.md` 所在目录；Windows 仅装有 `py` 启动器时请按共用入口提示选择匹配的解释器。）
 
 ## 执行流程
 

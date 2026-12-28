@@ -1,6 +1,6 @@
 # 业务项目生命周期 Skills 套件（`biz-*`）
 
-本仓库提供一套**零 `pip install`、纯 Python 3.11+ 标准库 + Git** 的标准 Agent Skills，位于 [skills/](skills/) 下，拆分为 4 个职责独立的 Skill：
+本仓库提供一套**零 `pip install`、纯 Python 3.13.x 标准库 + Git** 的标准 Agent Skills，位于 [skills/](skills/) 下，拆分为 4 个职责独立的 Skill：
 
 | Skill | 目录 | 职责 |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ for name in biz-init biz-add biz-upgrade biz-doctor; do
 done
 ```
 
-> `biz-add`、`biz-upgrade`、`biz-doctor` 复用同级 `../biz-init/scripts/cli.py`，因此 4 个目录需安装在同一 skills 根目录下。电脑需要 Python 3.11+ 和 Git。
+> `biz-add`、`biz-upgrade`、`biz-doctor` 复用同级 `../biz-init/scripts/cli.py`，因此 4 个目录需安装在同一 skills 根目录下。电脑需要 Python 3.13.x 和 Git。
 
 ## 日常使用
 
