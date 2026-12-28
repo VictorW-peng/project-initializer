@@ -74,6 +74,9 @@ def require(root, entries, errors):
 
 
 def inspect_scripts(root, manifest, errors):
+    if "startup" in manifest:
+        require(root, ["scripts/startup.py", "scripts/startup_contract.py", "scripts/startup.schema.json",
+                       "scripts/setup.sh", "scripts/setup.ps1", "scripts/start.sh", "scripts/start.ps1"], errors)
     for extension in ("sh", "ps1"):
         require(root, [f"scripts/{cmd}.{extension}" for cmd in ("check", "install")], errors)
         path = root / "scripts" / f"dev.{extension}"

@@ -12,3 +12,5 @@ Status: ready-for-agent
 - [ ] 验证纯前端、无库、算法、服务过滤、平铺与旧脚本适配。
 
 ## Comments
+
+- 根脚本先复现 install 继承运行变量，修复后双端只读检查、私有覆盖、空占位和安装隔离通过。Windows 使用真实 PowerShell，Bash 为 Git Bash。原生 Linux、模板真实工具与安装收据留给 12。自审确认检查不触发安装，旧 stop/status 不依赖 Python。

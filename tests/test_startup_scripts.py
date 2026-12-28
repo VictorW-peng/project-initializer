@@ -1,0 +1,100 @@
+"""Exercise generated scripts in an isolated project without real services."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from project_init.common import read_json, write_json, write_text
+from project_init.plan import project_plan
+from project_init.root_assets import render
+
+WINDOWS = os.name == "nt"
+POWERSHELL = shutil.which("powershell.exe")
+BASH = os.environ.get("TEST_BASH") if WINDOWS else shutil.which("bash")
+
+
+def setting(key, *, agent=False, **fields):
+    spec = dict(key=key, kind="secret", sensitive=True, scope="runtime", when={}, required="blocking",
+                sources={"native": ["process", "environment_private"] + ([] if agent else ["private"])},
+                purpose="test", remedy="setup")
+    return {**spec, **fields}
+
+
+def declaration(template, inputs):
+    data = read_json(Path(__file__).resolve().parents[1] / "docs/startup/startup.example.json")
+    data.update(template=template, inputs=inputs, tools=[{"name": "python", "version": "3.13.x"}],
+                actions=["check", "install", "start", "stop", "status"])
+    if template in ("java-backend", "python-backend", "agent"):
+        data.update(profile="agent" if template == "agent" else "application",
+                    database=dict(engine="postgresql", domains=["app"], revisions=[], privileges=[],
+                                  timing="prepare", rollback="restore", dba="README.md"))
+        data["actions"].append("prepare")
+    elif template == "react-frontend":
+        data["profile"] = "frontend"
+    return data
+
+
+class GeneratedScripts(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "demo with spaces"
+        self.generate("python-backend", inputs={"backend": [setting("DATABASE__URL")]})
+
+    def generate(self, base, caps=(), inputs=None, **opts):
+        self.plan = project_plan(self.root, "demo", base, caps, project_id="widget", **opts)
+        self.plan["startup"] = {"schema_version": 1}
+        self.folders = {}
+        for role, part in self.plan["components"].items():
+            directory = self.root / part["dir"]
+            self.folders[role] = directory
+            data = declaration(part["template"], (inputs or {}).get(role, []))
+            write_json(directory / "startup.json", data)
+            write_text(directory / "service.ps1", """
+param($action, $environment)
+if ($action -eq 'check') {
+    if (-not (Test-Path installed)) { exit 1 }
+    exit 0
+}
+if ($action -eq 'install') {
+    if ($env:DATABASE__URL) { exit 1 }
+    Set-Content installed yes
+}
+Add-Content events "$action $environment"
+if (Test-Path "fail-$action") { exit 1 }
+""")
+            write_text(directory / "service.sh", """#!/usr/bin/env bash
+if [[ $1 == check ]]; then test -f installed; exit $?; fi
+if [[ $1 == install ]]; then test -z "$DATABASE__URL" || exit 1; touch installed; fi
+echo "$1 ${2-}" >>events
+if [[ -f fail-$1 ]]; then exit 1; fi
+""")
+        write_json(self.root / "project-manifest.json", self.plan)
+        render(self.root, self.plan)
+        self.backend = self.folders.get("backend")
+
+    def invoke(self, script, *args, code=0, bash=not WINDOWS, **env):
+        prefix = [BASH] if bash else [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+        path = self.root / "scripts" / (script + (".sh" if bash else ".ps1"))
+        result = subprocess.run([*prefix, path, *args], cwd=self.root.parent, env=dict(os.environ, **env),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
+        output = (result.stdout + result.stderr).decode("utf8", "replace")
+        self.assertNotIn("DO_NOT_PRINT", output)
+        self.assertEqual(result.returncode, code, output)
+        return output
+
+    def test_read_only_precedence_and_install(self):
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        for bash in ([False, True] if WINDOWS and BASH else [not WINDOWS]):
+            output = self.invoke("check", code=1, bash=bash)
+            self.assertIn("DATABASE__URL", output)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        self.invoke("install", DATABASE__URL="DO_NOT_PRINT")
+        write_text(self.backend / ".env.private", "DATABASE__URL=DO_NOT_PRINT")
+        self.invoke("check")
+        write_text(self.backend / ".env.local.local", "DATABASE__URL=REPLACE_WITH_URL")
+        self.invoke("check", code=1)
+        self.invoke("check", DATABASE__URL="DO_NOT_PRINT")
+        self.invoke("check", "test")

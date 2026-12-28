@@ -443,15 +443,30 @@ def component_lines(manifest: dict, extension: str) -> list[str]:
     return lines
 
 
+def _runner(root, manifest, components):
+    plan = {"project": {"id": manifest["project"]["id"], "public_path": manifest["project"]["public_path"]},
+            "components": {k: {key: v[key] for key in ("dir", "template", "ports")}
+                           for k, v in components.items()}, "wiring": manifest["wiring"]}
+    write_text(root / "startup.py", _template("scripts/startup.py").replace("{}  # @PLAN@", repr(plan)))
+    write_text(root / "startup_contract.py", read_text(Path(__file__).with_name("startup_contract.py")))
+    write_text(root / "startup.schema.json", read_text(resource("startup.schema.json")))
+    for ext in ("sh", "ps1"):
+        for action in ("check", "install", "setup", "start"):
+            launcher = _template(f"scripts/startup.{ext}").replace("@ACTION@", action)
+            write_text(root / f"{action}.{ext}", launcher)
+
+
 def _scripts(root: Path, manifest: dict, components: dict) -> None:
     if "initializer" not in manifest:
         for script, separator in (("dev.ps1", ", "), ("dev.sh", " ")):
             directories = separator.join(f"'{item['dir']}'" for item in components.values())
             write_text(root / script, _template(f"legacy/{script}").replace("@SERVICES@", directories))
         return
+    if "startup" in manifest:
+        _runner(root, manifest, components)
     for extension, separator in (("ps1", ",\n"), ("sh", "\n")):
         records = separator.join(component_lines(manifest, extension))
-        for action in ("check", "install", "dev"):
+        for action in (("dev",) if "startup" in manifest else ("check", "install", "dev")):
             name = f"{action}.{extension}"
             text = _template(f"scripts/{name}").replace("@COMPONENTS@", records)
             enabled = "true" if manifest["wiring"].get("agent_bridge") else "false"
@@ -464,6 +479,18 @@ def _scripts(root: Path, manifest: dict, components: dict) -> None:
                 text = text.replace("@LOGIN_OWNER@", xinjing.owner(manifest) or "")
                 for section in ("check", "start"):
                     text = text.replace(f"@LOGIN_{section.upper()}@\n", xinjing.script(manifest, section, extension))
+            if "startup" in manifest:
+                if extension == "ps1":
+                    text = text.replace("if ($Action -ne 'start'", """if ($Action -in @('check','install','start')) {
+    $options = @{ Environment = $Environment }
+    if ($PSBoundParameters.ContainsKey('Services')) { $options.Services = $Services }
+    & (Join-Path $PSScriptRoot "$Action.ps1") @options
+    exit $LASTEXITCODE
+}
+if ($Action -ne 'start'""")
+                else:
+                    text = text.replace("action=${1-}", """action=${1-}
+case "$action" in check|install|start) shift; exec bash "$root/scripts/$action.sh" "$@" ;; esac""")
             write_text(root / name, text.replace("@BRIDGE@", bridge_script(manifest, extension)))
 
 
