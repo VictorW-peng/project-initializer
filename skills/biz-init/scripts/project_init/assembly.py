@@ -4,7 +4,7 @@ import os
 from tempfile import TemporaryDirectory
 import time
 
-from . import doctor, frontend, light, root_assets, standards, wiring, xinjing
+from . import doctor, frontend, light, root_assets, standards, startup, wiring, xinjing
 from .common import LEGACY_TEMPLATES, check_path, read_text, write_json, write_text
 from .exporters.agent_exporter import export_agent
 from .exporters.manifest_exporter import export_component
@@ -20,6 +20,8 @@ def empty_target(target):
 
 def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
     parts = manifest["components"]
+    if "startup" in manifest:
+        startup.declarations(manifest, roles, sources)
     pair = None
     if "agent" in roles and parts["agent"].get("frontend_dir"):
         original, pair = frontend.chat_pair(sources)

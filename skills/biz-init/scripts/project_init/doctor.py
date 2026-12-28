@@ -8,7 +8,7 @@ from .common import (
     APP_TEMPLATES, ENVIRONMENTS, LEGACY_TEMPLATES, blocked, check_path, contract, python_project_identity,
     read_json, read_text,
 )
-from . import light, xinjing
+from . import light, startup, xinjing
 from .plan import LIGHT_PREFIX, MANIFEST, is_light, loopback_origins, validate_manifest
 from .root_assets import bridge_environment, bridge_script, component_lines
 from .source import git
@@ -438,6 +438,7 @@ def inspect(root: Path) -> Report:
     errors = report.errors
     try:
         m = read_manifest(root)
+        startup.inspect(root, m, report)
         parts = m["components"]
         require(root, ROOT_FILES, errors)
         if "initializer" in m:

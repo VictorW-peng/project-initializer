@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-from . import assembly, doctor, root_assets, template_diff
+from . import assembly, doctor, root_assets, startup, template_diff
 from .common import read_json
 from .plan import AGENT_ENTRIES, BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan
 from .source import describe_sources, resolve, resolved_sources
@@ -152,13 +152,17 @@ def options(args):
     if interactive and "application" in plan["wiring"] and "login_mode" not in config:
         config["login_mode"] = input("应用登录方式 (local/xinjing，默认 local) > ").strip() or "local"
         plan = project_plan(target, **config)
+    plan["startup"] = {"schema_version": 1}
     return target, plan, sources, no_commit, interactive
 
 
 def preview(root, manifest, roles, configs, mode, *, old_standards=(), **flags):
     # Unfetched Git refs have no commit yet. Keep these placeholders out of the execution manifest.
     plan = deepcopy(manifest)
-    resolve(plan, roles, configs, None, mode, old_standards=old_standards)
+    sources = resolve(plan, roles, configs, None, mode, old_standards=old_standards)
+    if "startup" in plan:
+        data = startup.declarations(plan, roles, sources, preview=True)
+        flags["requirements"] = startup.describe(plan, roles, data)
     print(json.dumps({"target": root.as_posix(), "source_mode": mode, **flags, **plan},
                      ensure_ascii=False, indent=2))
     return plan

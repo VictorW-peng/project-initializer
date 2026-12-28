@@ -31,6 +31,16 @@ class CommandCase(unittest.TestCase):
         return output.getvalue()
 
 
+def agent_source(directory):
+    write_json(directory / "backend/startup.json", {
+        "schema_version": 1, "template": "agent", "profile": "agent", "tools": [],
+        "actions": ["prepare", "start"], "inputs": [], "identity": [],
+        "database": {"engine": "postgresql", "domains": ["agentscope"], "revisions": [],
+                     "privileges": [], "timing": "prepare", "rollback": "restore", "dba": "README.md"},
+        "upgrade": {"light_managed": [], "business_roots": []},
+    })
+
+
 class CommandTests(CommandCase):
     def test_windows_rename_retries_once_without_overwriting(self):
         denied = PermissionError()
@@ -169,7 +179,7 @@ class CommandTests(CommandCase):
             repos = configuration(cli_file)
             self.assertEqual(repos["agent"]["local_path"], cli_file.parent / "c-agent")
             self.assertEqual(repos["app"]["local_path"], user.parent / "u-app")
-            (env_file.parent / "e-agent" / "backend").mkdir(parents=True)
+            agent_source(env_file.parent / "e-agent")
             out = self.cli("new", self.root, "--name", "demo", "--base", "none",
                            "--capabilities", "agent", "--dry-run")
             self.assertEqual(json.loads(out)["source_mode"], "local")
@@ -186,7 +196,7 @@ class CommandTests(CommandCase):
     def test_sources_subcommand_and_cli_override_mode(self):
         override = self.work / "override-sources.json"
         local_agent = self.work / "local-agent"
-        (local_agent / "backend").mkdir(parents=True)
+        agent_source(local_agent)
         write_json(override, {
             "source_mode": "local",
             "agent": {"url": "https://git.internal.example/agent.git", "ref": "release", "local_path": "local-agent"},

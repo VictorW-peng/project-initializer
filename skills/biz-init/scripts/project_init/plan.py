@@ -243,6 +243,10 @@ def replan(old: dict, extra=None, port=None, agent_entries=None) -> dict:
         old["sources"]["mode"], services_dir=services_dir, legacy_id=True, agent_entries=agent_entries,
         login_mode=old["wiring"].get("application", {}).get("login_mode", "local"), **kwargs,
     )
+    if "startup" in old:
+        if old["startup"] != {"schema_version": 1} or type(old["startup"]["schema_version"]) is not int:
+            raise ValueError("不支持的 startup 声明版本")
+        plan["startup"] = old["startup"].copy()
     # Replanning an existing project must never upgrade its generated assets.
     if "initializer" not in old:
         del plan["initializer"]

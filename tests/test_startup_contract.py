@@ -13,3 +13,6 @@ class ProtocolTests(unittest.TestCase):
                 example = json.loads((docs / f"{name}.example.json").read_text("utf-8"))
                 self.assertEqual(set(schema["required"]), set(example))
                 self.assertFalse(schema["additionalProperties"])
+                if name == "startup":
+                    from project_init.startup import schema as bundled
+                    self.assertEqual(schema, bundled())
