@@ -214,6 +214,8 @@ def changes(root, work, old, manifest, capability, sources):
 
 def add(root, capability, port, configs, mode, agent_entries=None):
     old = doctor.read_manifest(root)
+    if "startup" not in old:
+        raise ValueError("旧工程缺少启动声明，仅支持体检和差异，请独立评估接管后再追加")
     manifest = additional_plan(old, capability, port, agent_entries)
     require_valid(root)
     with TemporaryDirectory(prefix=".project-add-", dir=root.parent) as folder:
@@ -264,4 +266,9 @@ def add(root, capability, port, configs, mode, agent_entries=None):
     for path in sorted(preserved):
         report.warnings.append(f"保留已修改的 {path}，请按需补充 {capability} 的说明。")
     report.show()
+    if "startup" in manifest:
+        print(f"INFO 仅补充 {capability} 的配置，运行根 setup 复查。已有登录与成员授权不变。")
+        if capability == "agent" and manifest["wiring"].get("agent_bridge"):
+            print("INFO 两端复用 AGENT_BRIDGE_TOKEN。管理员按需单独授予 business:agent:use 和业务查询权，"
+                  "无需重新开通首管。按服务版本核对迁移和配对锁，未执行数据库变更。")
     print(f"INFO 已追加 {capability}，共变更 {len(files)} 个文件，未自动提交")

@@ -69,3 +69,19 @@ class StartupCLI(CommandCase):
             (self.work / ".env.test").write_text("DATABASE__URL=postgresql://db/app_service_platform_test")
             with self.assertRaisesRegex(ValueError, "DATABASE__URL"):
                 apply_identity(self.work, plan, "backend", declaration)
+
+    def test_add_preview_lists_only_new_requirements(self):
+        from project_init.plan import MANIFEST, project_plan
+        from test_cli import agent_source
+        plan = project_plan(self.root, "Demo", "java-backend", project_id="previous")
+        plan["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": None}
+        plan["startup"] = {"schema_version": 1}
+        write_json(self.root / MANIFEST, plan)
+        agent_source(self.work / "agent")
+        write_json(self.sources, {"agent": {"local_path": str(self.work / "agent")}, "source_mode": "local"})
+        data = json.loads(self.cli("add", "agent", "--target", self.root, "--dry-run", "--sources", self.sources))
+        self.assertEqual(data["project"]["id"], "previous")
+        self.assertEqual(data["requirements"]["added_roles"], ["agent"])
+        self.assertIn("AGENT_BRIDGE_TOKEN", data["requirements"]["new_configuration"])
+        self.assertNotIn("backend", data["requirements"])
+        self.assertIn("business:agent:use", data["requirements"]["manual_permissions"])

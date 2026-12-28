@@ -162,7 +162,16 @@ def preview(root, manifest, roles, configs, mode, *, old_standards=(), **flags):
     sources = resolve(plan, roles, configs, None, mode, old_standards=old_standards)
     if "startup" in plan:
         data = startup.declarations(plan, roles, sources, preview=True)
-        flags["requirements"] = startup.describe(plan, roles, data)
+        requirements = startup.describe(plan, roles, data)
+        if flags.get("add"):
+            bridge = "agent" in roles and plan["wiring"].get("agent_bridge")
+            requirements.update(added_roles=list(roles),
+                                new_configuration=["AGENT_BRIDGE_TOKEN", "AGENT_ID", "AGENT_BRIDGE_APP_ID"]
+                                if bridge else [],
+                                manual_permissions=["business:agent:use", "业务查询权"] if bridge else [],
+                                session_change="保留应用登录和首管" if bridge else "按装配结果核对登录入口",
+                                migration="按新增域及框架版本复核，未连接数据库")
+        flags["requirements"] = requirements
     print(json.dumps({"target": root.as_posix(), "source_mode": mode, **flags, **plan},
                      ensure_ascii=False, indent=2))
     return plan
@@ -222,7 +231,8 @@ def main(argv=None):
             report = assembly.create(root, manifest, configs, no_commit)
             report.show()
             print(f"INFO 已创建 {root}")
-            print(f"INFO {root_assets.LOCAL_HINT}")
+            print(r"INFO 阅读 README.md 和 docs/STATUS.md，运行 .\scripts\setup.ps1 或 bash scripts/setup.sh，"
+                  "用 check.ps1 或 check.sh 复查。")
             print(f"INFO {root_assets.SKILL_HINT}")
         else:
             ports = parse_ports(args.port)
