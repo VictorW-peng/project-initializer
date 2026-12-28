@@ -86,6 +86,35 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         self.assertEqual(result.returncode, code, output)
         return output
 
+    def test_node_version_uses_major_after_v(self):
+        self.generate("react-frontend")
+        frontend = self.folders["frontend"]
+        data = declaration("react-frontend", [])
+        data["actions"].remove("check")
+        data["tools"] = [{"name": "node", "version": ">=22 <25"}]
+        write_json(frontend / "startup.json", data)
+        receipt = ".windows-dependencies.json" if WINDOWS else ".linux-dependencies"
+        write_text(frontend / "node_modules" / receipt, "{}")
+        tool = self.root.parent / ("node.cmd" if WINDOWS else "node")
+        path = str(tool.parent) + os.pathsep + os.environ["PATH"]
+        shells = [False, True] if WINDOWS and BASH else [not WINDOWS]
+        if node := shutil.which("node"):
+            actual = subprocess.check_output([node, "--version"], text=True).strip()
+            self.assertRegex(actual, r"^v[0-9]+\.[0-9]+\.[0-9]+$")
+            supported = 22 <= int(actual[1:].split(".")[0]) < 25
+            for bash in shells:
+                with self.subTest(bash=bash, installed=actual):
+                    out = self.invoke("check", "local", code=0 if supported else 1, bash=bash)
+                    self.assertEqual("tool_version node" in out, not supported)
+        for bash in shells:
+            for version, code in (("v24.18.0", 0), ("v22.5.1", 0), ("v20.22.0", 1),
+                                  ("v25.0.0", 1), ("unknown 22.5.1", 1)):
+                with self.subTest(bash=bash, version=version):
+                    write_text(tool, ("@echo " if WINDOWS else "#!/bin/sh\necho ") + version + "\n")
+                    tool.chmod(0o755)
+                    out = self.invoke("check", "local", code=code, bash=bash, PATH=path)
+                    self.assertEqual("tool_version node" in out, bool(code))
+
     def test_tool_range_and_special_inputs(self):
         path = self.backend / "startup.json"
         data = read_json(path)

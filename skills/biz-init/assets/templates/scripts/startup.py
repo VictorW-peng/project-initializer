@@ -104,7 +104,13 @@ def has_tool(tool):
     if tool["version"] == "required":
         return True
     probe = subprocess.run([binary, "--version"], capture_output=True, env=tools_env(), timeout=10)
-    return not probe.returncode and matches((probe.stdout + probe.stderr).decode("utf8", "replace"), tool["version"])
+    output = (probe.stdout + probe.stderr).decode("utf8", "replace")
+    if name == "node":
+        version = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)", output.strip())
+        if not version:
+            return False
+        output = version[1]
+    return not probe.returncode and matches(output, tool["version"])
 
 
 def invalid(item, value):
