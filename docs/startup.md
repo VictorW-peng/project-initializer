@@ -38,3 +38,5 @@ identity 声明组件相对路径、受管字段或固定锚点名、派生类�
 根先离线检查所有选定项，再按服务顺序前台执行 `service.ps1 prepare <E>` 或 `bash service.sh prepare <E>`，全部成功才启动。保留交互终端，不传口令或数据库状态。服务在内部只读 inspect、确认实际目标、按模式准备数据库，仅会话负责方需要时受控开通首管。服务按 PROJECT_ID 与私有 DATABASE_TARGET_FILE 绑定目标，持锁复查后才分配首次库身份。独立 start 重验。生产默认 validate，显式 auto 每次单独向短时任务提供 DATABASE_MIGRATION_CREDENTIAL_FILE，运行身份不可读。Python 文件只含 driver、host、port、database、username、password、ssl，应用使用 psycopg，Agent 使用 asyncpg。
 
 短动作可加 `-Json` 或 `--json`，标准输出仅一条符合结果契约的 JSON。0 表示本动作完成，1 为阻塞或执行失败，2 为参数或协议错误。pending 仅为子步骤可继续的中间状态，prepare 只允许 ok 且无阻塞时返回 0。next 无后续动作用空字符串，未知状态用 unknown，未涉及用 not_applicable。missing 只给键、原因、逻辑来源和修复办法，禁止回显原值、连接串、令牌、主体或异常正文。日志与标准错误同样脱敏。保留原有 stop/status 行为。
+
+首次管理员的一次性文件指针为 FIRST_ADMIN_FILE，仅在确需开通的 admin-init 受控动作中读取。UTF-8 JSON 含 username、display_name、password 和按需的 xinjing_subject。根前台 prepare 保留终端供服务隐藏输入，不向常驻进程或 Web 投递文件指针。

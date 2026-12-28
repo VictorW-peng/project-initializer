@@ -183,6 +183,44 @@ def _navigation(components: dict, standards: list[str]) -> tuple[str, str, str]:
     return "\n".join(rules), "\n".join(constraints), "# 项目文档\n\n" + "".join(f"- {x}\n" for x in links)
 
 
+def _first_start(components, manifest):
+    lines = ["# 首次启动", "", "Windows PowerShell 运行 `.\\scripts\\setup.ps1 local`，Linux 运行 "
+             "`bash scripts/setup.sh local`。根向导和检查使用 Python 3.13.x 标准库。",
+             "向导只补缺项、按锁安装、只读复查。没有交互终端时按下列位置注入，再运行 check。"
+             "必填项缺失会阻止启动。进程优先，空值不会回退。私有配置不得提交。"]
+    template = components.get("backend", {}).get("template")
+    if template in ("java-backend", "python-backend"):
+        directory = components["backend"]["dir"]
+        lines.append(f"应用后端在 `{directory}/.env.local.local` 覆盖 `.env.private` 与公开 `.env.local`。"
+                     "由环境提供方分配 PostgreSQL 专库、账号及所管域建表和必要的建 schema 权限。")
+        if template == "java-backend":
+            lines.append("填写 DATABASE_URL、DATABASE_USERNAME 与 DATABASE_PASSWORD。TOKEN_SECRET 本机生成一次。"
+                         "新项目本地默认使用数据库缓存。选 Redis 后需补主机、端口、库号和密码。")
+        else:
+            lines.append("由向导生成 DATABASE__URL。Oracle 仍走 DBA 变更流程。")
+    if "agent" in components:
+        lines.append(f"助手仅读取自身私有 `{components['agent']['dir']}/.env.local` 与进程项。"
+                     "开发与测试可稍后配置模型。模型尚未配置，暂时无法发送。")
+        if is_light(manifest):
+            lines.append("Agent 负责登录。提供 POSTGRESQL_DATABASE_URL，允许在专库准备 agentscope、agent_app、"
+                         "light_app。无需预建业务域，不使用远程桥接。")
+        elif manifest["wiring"].get("agent_bridge"):
+            lines.append("登录仍由应用后端管理。两个服务共用一次生成的 AGENT_BRIDGE_TOKEN。"
+                         "无业务表的本机单进程助手可使用 SQLite。管理员单独分配助手和业务查询权限。")
+    if xinjing.owner(manifest):
+        lines.append("芯境核验材料只配置在会话服务。仅芯境通道须预关联指定主体，首访不能领取管理权。")
+    if "frontend" in components and not is_light(manifest) and "backend" not in components:
+        lines.append("纯前端请提供实际 API_PROXY_TARGET。")
+    lines.append("运行 `.\\scripts\\dev.ps1 start local` 或 `bash scripts/dev.sh start local`。")
+    if template in ("java-backend", "python-backend") or is_light(manifest):
+        lines.append("首次由服务确认脱敏目标和项目环境，按策略迁移。指定首管按终端引导开通，中断后重跑。"
+                     "已有首管不重置。旧库无归属或历史时停止，联系 DBA 独立核查并备份。"
+                     "按根目录入口登录并检查获准页面。登录成功和助手可对话分开验证。")
+    lines.append("检查不连接外部资源。依赖变化后重跑 setup，日常直接 dev start。"
+                 "接口维护仅在接口变化时按组件指南执行，首次登录无需同步 OpenAPI。")
+    return "\n\n".join(lines) + "\n"
+
+
 def _documents(root: Path, manifest: dict, components: dict) -> None:
     project = manifest["project"]
     legacy = "initializer" not in manifest
@@ -203,11 +241,20 @@ def _documents(root: Path, manifest: dict, components: dict) -> None:
     subset = "backend,frontend" if ("frontend" in components and "backend" in components) else next(iter(components))
     if is_light(manifest):
         subset = "agent,frontend"
-    _merge(root / "README.md", _template(template).format(components=rows, entry=entry, subset=subset, **project))
+    readme = _template(template).format(components=rows, entry=entry, subset=subset, **project)
+    if "startup" in manifest:
+        readme = readme.replace("打开项目根目录，按下表检查本机环境。",
+                                "使用 Python 3.13.x。首次先运行 setup，按提示完成后执行 dev start local。")
+        readme = readme.replace("| 检查本机环境", "| 配置与安装 | `.\\scripts\\setup.ps1` | "
+                                "`bash scripts/setup.sh` |\n| 检查本机环境")
+        readme = readme.replace("集成待办", "首次启动清单")
+    _merge(root / "README.md", readme)
     _merge(root / "AGENTS.md", _template("project/AGENTS.md").format(
         name=project["name"], rules=rules, constraints=constraints))
     _merge(root / "docs/README.md", index)
-    _merge(root / "docs/STATUS.md", _status(components, project["public_path"], legacy, is_light(manifest)) + xinjing.notes(manifest))
+    status = (_first_start(components, manifest) if "startup" in manifest else
+              _status(components, project["public_path"], legacy, is_light(manifest)) + xinjing.notes(manifest))
+    _merge(root / "docs/STATUS.md", status)
 
 
 def _container_port(item: dict) -> int:

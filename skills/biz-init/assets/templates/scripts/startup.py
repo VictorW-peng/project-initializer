@@ -6,7 +6,13 @@ if sys.version_info[:2] != (3, 13):
     raise SystemExit(2)
 
 import argparse
+import getpass
+import ipaddress
 import json
+import secrets
+import tempfile
+from urllib.parse import quote
+import warnings
 import os
 from pathlib import Path
 import re
@@ -116,6 +122,73 @@ def invalid(item, value):
     return ""
 
 
+def prompt(label, hidden=False):
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise ValueError("noninteractive: set the indicated process variable or service private file")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        value = getpass.getpass(label + ": ") if hidden else input(label + ": ")
+    if not value.strip() or any(c in value for c in "\r\n\0"):
+        raise ValueError("invalid input")
+    return value
+
+
+def connection(key):
+    host = prompt("PostgreSQL host")
+    if ":" in host:
+        host = "[" + str(ipaddress.IPv6Address(host.strip("[]"))) + "]"
+    elif not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+        raise ValueError("invalid database host")
+    port = prompt("PostgreSQL port")
+    if invalid({"kind": "port"}, port):
+        raise ValueError("invalid database port")
+    database = quote(prompt("database"), safe="")
+    target = f"{host}:{port}/{database}"
+    if key == "DATABASE_URL":
+        return "jdbc:postgresql://" + target
+    user = quote(prompt("database user"), safe="")
+    password = quote(prompt("database password", hidden=True), safe="")
+    driver = "asyncpg" if key == "POSTGRESQL_DATABASE_URL" else "psycopg"
+    return f"postgresql+{driver}://{user}:{password}@{target}"
+
+
+def write_private(path, original, additions):
+    safe(path)
+    if (path.read_bytes() if path.exists() else None) != original:
+        raise ValueError(f"{path.name} changed, retry setup")
+    if (ROOT / ".git").exists():
+        ignored = subprocess.run(["git", "check-ignore", "-q", "--", path.relative_to(ROOT)],
+                                 cwd=ROOT, env=tools_env(), capture_output=True)
+        if ignored.returncode:
+            raise ValueError(f"{path.name} must be ignored and untracked")
+    body = original or b""
+    newline = b"\r\n" if b"\r\n" in body else b"\n"
+    if body and not body.endswith(b"\n"):
+        body += newline
+    for key, value in additions.items():
+        if value.strip() != value or value.startswith(("'", '"')) or any(c in value for c in "\n\r\0"):
+            raise ValueError(f"{key} use process injection for this value")
+        body += f"{key}={value}".encode("utf8") + newline
+    handle, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    stage = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            if WINDOWS:
+                acl = "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+                sid = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", acl], env=tools_env()).strip()
+                subprocess.run(["icacls.exe", name, "/inheritance:r", "/grant:r", "*" + sid.decode() + ":F"],
+                               check=True, capture_output=True, env=tools_env())
+            stream.write(body)
+        if original is None:
+            os.link(stage, path)
+        elif safe(path).read_bytes() == original:
+            stage.replace(path)
+        else:
+            raise ValueError(f"{path.name} changed, retry setup")
+    finally:
+        stage.unlink(missing_ok=True)
+
+
 class Service:
     def __init__(self, role, args, schema):
         self.role, self.args = role, args
@@ -130,6 +203,9 @@ class Service:
         self.values, self.origins = {}, {}
         self.active = {}
         self.fixed = {}
+        if self.data["database"]:
+            self.fixed["PROJECT_ID"] = PLAN["project"]["id"]
+            self.fixed["APP__ENV" if self.template == "python-backend" else "APP_ENV"] = self.env
         self.layers = {}
         self.private = self.folder / (f".env.{self.env}" if role == "agent" else f".env.{self.env}.local")
 
@@ -144,6 +220,7 @@ class Service:
                     migration_mode=self.values.get("DATABASE_MIGRATION_MODE", "validate"), action=self.args.action)
 
     def resolve(self):
+        self.original = safe(self.private).read_bytes() if self.private.exists() else None
         self.layers = {"process": os.environ, "environment_private": settings(self.private)}
         if self.role != "agent":
             self.layers.update(private=settings(self.folder / ".env.private"),
@@ -157,12 +234,49 @@ class Service:
                 if key in layer:
                     self.values[key], self.origins[key] = layer[key], source
                     break
+        if self.template == "java-backend" and self.env == "local":
+            self.values.setdefault("CACHE_TYPE", "database")
+        for key, expected in self.fixed.items():
+            if self.origins.get(key) in ("process", "environment_private", "private") and self.values[key] != expected:
+                raise ValueError(f"{self.role} {key} conflict ({self.origins[key]})")
         self.values.update(self.fixed)
         conditions = self.conditions()
         for item in self.data["inputs"]:
             if (item["scope"] in ("runtime", "public") and self.args.target in item["sources"]
                     and all(conditions[k] in v for k, v in item["when"].items())):
                 self.active[item["key"]] = item
+
+    def collect(self):
+        self.additions = {}
+        ok = True
+        for key, item in self.active.items():
+            if item["required"] != "blocking" or key in MODEL or key == "DATABASE_TARGET_FILE":
+                continue
+            reason = invalid(item, self.values.get(key))
+            if not reason:
+                continue
+            if self.origins.get(key) in ("process", "environment_private", "private"):
+                print(f"[FAIL] {self.role} {key} {reason} ({self.origins[key]}); correct the source")
+                ok = False
+                continue
+            if "environment_private" not in item["sources"][self.args.target]:
+                print(f"[FAIL] {self.role} {key} {reason} {item['remedy']}")
+                ok = False
+                continue
+            if item.get("generate") == "token":
+                value = secrets.token_urlsafe(48)
+            elif not sys.stdin.isatty() or not sys.stderr.isatty():
+                print(f"[FAIL] {self.role} {key} {reason}; use process or {self.private.name}")
+                ok = False
+                continue
+            elif key in ("DATABASE__URL", "POSTGRESQL_DATABASE_URL", "DATABASE_URL"):
+                value = connection(key)
+            else:
+                value = prompt(f"{self.role} {key} ({item['purpose']})", item["sensitive"])
+            if invalid(item, value):
+                raise ValueError(f"{key} invalid")
+            self.additions[key] = value
+        return ok
 
     def invoke(self, action):
         suffix = "ps1" if WINDOWS else "sh"
@@ -186,6 +300,8 @@ class Service:
         if action != "install":
             env.update({key: value for key, value in self.values.items() if key in self.active})
             env.update(self.fixed)
+        if action == "prepare" and (not entry or action not in self.data["actions"]):
+            raise ProtocolError(f"{self.role} prepare entry missing")
         result = subprocess.run([*command, str(path), *args], cwd=self.folder, env=env,
                                 capture_output=action == "check", timeout=30 if action == "check" else None)
         return result.returncode == 0
@@ -210,6 +326,9 @@ class Service:
                 ok = False
         for key, item in self.active.items():
             reason = invalid(item, self.values.get(key))
+            if key == "DATABASE_TARGET_FILE" and reason == "missing":
+                print(f"[unverified] {self.role} confirm target during prepare")
+                continue
             if reason and item["required"] != "optional":
                 block = item["required"] == "blocking" and key not in MODEL
                 print(f"[{'FAIL' if block else 'deferred'}] {self.role} {key} {reason} "
@@ -228,25 +347,49 @@ def main():
     parser.add_argument("--services")
     parser.add_argument("--target", choices=("native",), default="native")
     args = parser.parse_args()
-    if args.action in ("setup", "start"):
-        raise ProtocolError("startup action not available")
     roles = PLAN["components"]
     wanted = args.services.split(",") if args.services is not None else list(roles)
     if len(set(wanted)) != len(wanted) or set(wanted) - roles.keys():
         parser.error("unknown or duplicate service")
     schema = json.loads(Path(__file__).with_name("startup.schema.json").read_text("utf8"))
     services = [Service(role, args, schema) for role in roles if role in wanted]
-    if args.action == "install":
+    if args.action == "setup":
+        for service in services:
+            service.resolve()
+        if not all([service.collect() for service in services]):
+            return 1
+        for service in services:
+            if service.additions:
+                write_private(service.private, service.original, service.additions)
+    if args.action in ("install", "setup"):
         for service in services:
             if not service.invoke("install"):
                 print(f"[FAIL] {service.role} install")
                 return 1
-        return 0
+        if args.action == "install":
+            return 0
     for service in services:
         service.resolve()
     if not all([service.check() for service in services]):
         return 1
-    print("[OK] offline check only. Database, administrator, login and conversation unverified.")
+    if args.action == "setup":
+        print(f"Next: scripts/dev.ps1 start {args.environment} or bash scripts/dev.sh start {args.environment}")
+    print("[OK] offline check only. Database, administrator, login and conversation unverified.", flush=True)
+    if args.action == "start":
+        for service in services:
+            if service.data["database"] and not service.invoke("prepare"):
+                print(f"[FAIL] {service.role} prepare blocked. Resolve the reported issue and retry dev start.")
+                return 1
+        started = []
+        for service in services:
+            if not service.invoke("start"):
+                print(f"[FAIL] start {service.role}. Completed: {', '.join(started)}. Inspect dev status.")
+                return 1
+            started.append(service.role)
+        if "frontend" in started:
+            port = roles["frontend"]["ports"]["http"]
+            print(f"Verify login at http://localhost:{port}{PLAN['project']['public_path']}")
+        print("Verify service readiness, login and conversation separately.")
     return 0
 
 
@@ -256,6 +399,6 @@ if __name__ == "__main__":
     except ProtocolError as error:
         print(error, file=sys.stderr)
         raise SystemExit(2)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError, EOFError, getpass.GetPassWarning) as error:
         print(error if type(error) is ValueError else "Invalid configuration or command failed", file=sys.stderr)
         raise SystemExit(1)

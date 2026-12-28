@@ -98,3 +98,36 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         self.invoke("check", code=1)
         self.invoke("check", DATABASE__URL="DO_NOT_PRINT")
         self.invoke("check", "test")
+
+    def test_setup_noninteractive_is_idempotent_and_scoped(self):
+        self.generate("java-backend", inputs={"backend": [
+            setting("DATABASE_PASSWORD"), setting("TOKEN_SECRET", generate="token"),
+            setting("REDIS_PASSWORD", when={"cache": ["redis"]}),
+            setting("CACHE_TYPE", kind="enum", sensitive=False, required="optional"),
+        ]})
+        private = self.backend / ".env.local.local"
+        self.assertIn("DATABASE_PASSWORD", self.invoke("setup", code=1))
+        self.assertFalse(private.exists())
+        self.invoke("setup", DATABASE_PASSWORD="DO_NOT_PRINT")
+        before = private.read_bytes()
+        self.assertIn(b"TOKEN_SECRET=", before)
+        self.assertNotIn(b"DO_NOT_PRINT", before)
+        self.invoke("setup", DATABASE_PASSWORD="DO_NOT_PRINT")
+        self.assertEqual(before, private.read_bytes())
+        output = self.invoke("check", CACHE_TYPE="redis", DATABASE_PASSWORD="DO_NOT_PRINT", code=1)
+        self.assertIn("REDIS_PASSWORD", output)
+        self.assertNotIn("start", (self.backend / "events").read_text())
+
+    def test_prepare_failure_stops_every_start_and_recovery_rechecks(self):
+        self.generate("python-react", inputs={"backend": [setting("DATABASE__URL")]})
+        for folder in self.folders.values():
+            write_text(folder / "installed", "yes")
+        write_text(self.backend / "fail-prepare", "pending")
+        env = dict(DATABASE__URL="DO_NOT_PRINT")
+        self.assertIn("prepare", self.invoke("dev", "start", "test", code=1, **env))
+        self.assertFalse((self.folders["frontend"] / "events").exists())
+        self.assertEqual((self.backend / "events").read_text().splitlines(), ["prepare test"])
+        (self.backend / "fail-prepare").unlink()
+        self.invoke("dev", "start", "test", **env)
+        self.assertEqual((self.backend / "events").read_text().splitlines(), ["prepare test", "prepare test", "start test"])
+        self.assertEqual((self.folders["frontend"] / "events").read_text().splitlines(), ["start test"])
