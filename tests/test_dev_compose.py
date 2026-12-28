@@ -51,7 +51,7 @@ class DevelopmentComposeTests(CommandCase):
         for base in ("java-react", "python-react", "react-frontend"):
             with self.subTest(base=base):
                 root = self.work / base
-                plan = project_plan(root, "Demo", base, capabilities=["agent"], public_path="/tools/",
+                plan = project_plan(root, "Demo", base, capabilities=["agent"], project_id="demo", public_path="/tools/",
                                     ports={"agent": 15800, "frontend": 15210}, login_mode="xinjing")
                 render(root, plan)
                 dev = read_text(root / "deploy/compose.dev.yaml")

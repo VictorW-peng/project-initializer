@@ -59,6 +59,21 @@ def inspect(root, plan, report):
             raise ValueError("项目启动标识缺失，核对清单与模板版本")
         report.warnings.append("旧工程没有启动声明，数据库归属和迁移历史未验证。请备份并独立评估接管。")
         return
+    for name in ("compose.yaml", "compose.dev.yaml"):
+        path = root / "deploy" / name
+        check_path(path)
+        body = read_text(path)
+        if re.search(r"(?m)^ +(?:- )?(?:DATABASE_MIGRATION_CREDENTIAL_FILE|FIRST_ADMIN_FILE)[:=]", body):
+            report.errors.append(f"deploy/{name} 常驻服务不能接收迁移或首管凭据")
+        blocks = dict(re.findall(r"(?m)^  (\w+):\n((?:    .*\n?)*)", body))
+        for role, part in plan["components"].items():
+            if part["template"] not in {"java-backend", "python-backend", "agent"}:
+                continue
+            block = blocks.get(role, "")
+            if f'PROJECT_ID: "{plan["project"]["id"]}"' not in block:
+                report.errors.append(f"deploy/{name} {role} PROJECT_ID 与项目不一致")
+            if name == "compose.yaml" and re.findall(r"(?m)^ +DATABASE_MIGRATION_MODE: *(.*)$", block) != ['"validate"']:
+                report.errors.append(f"deploy/{name} {role} 生产基础编排必须使用 validate")
     for role, part in plan["components"].items():
         directory = root / part["dir"]
         current = root

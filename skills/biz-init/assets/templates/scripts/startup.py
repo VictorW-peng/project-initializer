@@ -15,6 +15,7 @@ from urllib.parse import quote
 import warnings
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import re
 import shutil
 import subprocess
@@ -189,6 +190,28 @@ def write_private(path, original, additions):
         stage.unlink(missing_ok=True)
 
 
+def reachable(key, value):
+    if key not in {"DATABASE_URL", "DATABASE__URL", "POSTGRESQL_DATABASE_URL", "REDIS_HOST",
+                   "OPENAI_BASE_URL", "AGENT_BRIDGE_BASE_URL", "API_PROXY_TARGET"}:
+        return True
+    try:
+        url = urlsplit("//" + value if key == "REDIS_HOST" else value.removeprefix("jdbc:"))
+        host = (url.hostname or "").lower().rstrip(".")
+        if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
+            return False
+        if key == "AGENT_BRIDGE_BASE_URL" and (url.scheme != "https" or url.username is not None
+                                              or url.path not in ("", "/") or url.query or url.fragment):
+            return False
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return True
+        address = getattr(address, "ipv4_mapped", None) or address
+        return not (address.is_loopback or address.is_unspecified)
+    except ValueError:
+        return False
+
+
 class Service:
     def __init__(self, role, args, schema):
         self.role, self.args = role, args
@@ -230,7 +253,14 @@ class Service:
                                   AGENT_BRIDGE_COOKIE_NAME=f"app_session_{PLAN['project']['id']}-backend_{self.env}")
         if role == "backend" and bridge:
             self.fixed.update(AGENT_BRIDGE_APP_ID=PLAN["project"]["id"] + "-agent", AGENT_BRIDGE_ENABLED="true")
+        if args.target == "compose":
+            self.fixed.pop("AGENT_BRIDGE_BASE_URL", None)
+            self.fixed.pop("SERVER_PORT", None)
         self.private = self.folder / (f".env.{self.env}" if role == "agent" else f".env.{self.env}.local")
+
+        self.native_private = self.private
+        if args.target == "compose":
+            self.private = self.folder / f".env.{self.env}.compose.local"
 
     def conditions(self):
         app = PLAN["wiring"].get("application", {})
@@ -253,7 +283,13 @@ class Service:
         self.values.clear()
         self.origins.clear()
         self.original = safe(self.private).read_bytes() if self.private.exists() else None
-        self.layers = {"process": os.environ, "environment_private": settings(self.private)}
+        self.layers = {"process": os.environ, "environment_private": settings(self.native_private)}
+        if self.args.target == "compose":
+            prefix = self.role.upper() + "_CONTAINER_"
+            self.layers.update(container_process={k[len(prefix):]: v for k, v in os.environ.items()
+                                                  if k.startswith(prefix)}, container_private=settings(self.private))
+            if {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"} & self.layers["container_private"].keys():
+                raise ValueError(f"{self.role} forbidden credential in runtime file")
         if self.role != "agent":
             self.layers.update(private=settings(self.folder / ".env.private"),
                                public=settings(self.folder / f".env.{self.env}"))
@@ -285,17 +321,23 @@ class Service:
     def collect(self):
         self.additions = self.paired.copy()
         ok = True
+        if self.args.target == "compose":
+            for key in self.active:
+                if self.origins.get(key) in ("environment_private", "private") and key not in self.fixed:
+                    if not invalid(self.active[key], self.values[key]):
+                        self.additions[key] = self.values[key]
         for key, item in self.active.items():
             if item["required"] != "blocking" or key in MODEL or key == "DATABASE_TARGET_FILE":
                 continue
             reason = invalid(item, self.values.get(key))
             if key in self.paired or not reason:
                 continue
-            if self.origins.get(key) in ("process", "environment_private", "private"):
+            if self.origins.get(key) in ("process", "environment_private", "private", "container_private", "container_process"):
                 print(f"[FAIL] {self.role} {key} {reason} ({self.origins[key]}); correct the source")
                 ok = False
                 continue
-            if "environment_private" not in item["sources"][self.args.target]:
+            writable = "container_private" if self.args.target == "compose" else "environment_private"
+            if writable not in item["sources"][self.args.target]:
                 print(f"[FAIL] {self.role} {key} {reason} {item['remedy']}")
                 ok = False
                 continue
@@ -356,12 +398,17 @@ class Service:
     def check(self):
         ok = True
         system = "windows" if WINDOWS else "linux"
-        for tool in self.data["tools"]:
+        for tool in ([] if self.args.target == "compose" else self.data["tools"]):
             if system in tool.get("platforms", [system]) and not has_tool(tool):
                 print(f"[FAIL] {self.role} tool_version {tool['name']} {tool['version']}")
                 ok = False
         for key, item in self.active.items():
             reason = invalid(item, self.values.get(key))
+            if not reason and self.args.target == "compose" and not reachable(key, self.values[key]):
+                print(f"[FAIL] {self.role} {key} container_address; use a reachable host and trusted HTTPS "
+                      "for the bridge or use native development.")
+                ok = False
+                continue
             if key == "XJ_PUBLIC_KEY_FILE" and not reason and self.args.target == "native":
                 path = self.folder / self.values[key]
                 if not path.is_file() or not os.access(path, os.R_OK):
@@ -372,11 +419,24 @@ class Service:
             if key == "DATABASE_TARGET_FILE" and reason == "missing":
                 print(f"[unverified] {self.role} confirm target during prepare")
                 continue
+            if key == "AGENT_BRIDGE_BASE_URL" and self.args.target == "compose" and reason:
+                print("[FAIL] trusted container HTTPS origin required, or use native development")
+                ok = False
+                continue
             if reason and item["required"] != "optional":
                 block = item["required"] == "blocking" and key not in MODEL
                 print(f"[{'FAIL' if block else 'deferred'}] {self.role} {key} {reason} "
                       f"({self.origins.get(key, self.private.name)}) {item['remedy']}")
                 ok &= not block
+        if self.args.target == "compose":
+            if self.data["database"] and not self.private.exists():
+                print(f"[FAIL] {self.role} create {self.private.name} with setup --target compose")
+                ok = False
+            if not shutil.which("docker"):
+                print("[FAIL] docker compose not installed")
+                return False
+            print("[unverified] container build and connectivity")
+            return ok
         if not self.installed():
             print(f"[FAIL] {self.role} not_installed or service check failed; verify install and configuration")
             ok = False
@@ -404,7 +464,7 @@ def bridge(services, setup=False):
     effective = {s.values[key] for s in pair if key in s.values}
     if len(effective) > 1:
         raise ValueError("AGENT_BRIDGE_TOKEN conflict: backend and agent effective sources")
-    if not setup or any(s.origins.get(key) == "process" for s in pair):
+    if not setup or any(s.origins.get(key) in ("process", "container_process") for s in pair):
         return
     token = next(iter(stored.values())) if stored else secrets.token_urlsafe(48)
     if not re.fullmatch(r"[!-+\--~]+", token) or invalid(pair[0].active[key], token):
@@ -419,8 +479,10 @@ def main():
     parser.add_argument("action", choices=("setup", "check", "install", "start"))
     parser.add_argument("environment", choices=("local", "test"), default="local", nargs="?")
     parser.add_argument("--services")
-    parser.add_argument("--target", choices=("native",), default="native")
+    parser.add_argument("--target", choices=("native", "compose"), default="native")
     args = parser.parse_args()
+    if args.target == "compose" and (args.environment != "local" or args.action not in ("setup", "check")):
+        raise ProtocolError("compose supports setup/check local; see deploy/README.md")
     roles = PLAN["components"]
     wanted = args.services.split(",") if args.services is not None else list(roles)
     if len(set(wanted)) != len(wanted) or set(wanted) - roles.keys():
@@ -434,9 +496,9 @@ def main():
         if not all([service.collect() for service in services]):
             return 1
         for service in services:
-            if service.additions:
+            if service.additions or (args.target == "compose" and service.data["database"] and service.original is None):
                 write_private(service.private, service.original, service.additions)
-    if args.action in ("install", "setup"):
+    if args.target == "native" and args.action in ("install", "setup"):
         for service in services:
             if not service.invoke("install"):
                 print(f"[FAIL] {service.role} install")
@@ -448,6 +510,9 @@ def main():
     bridge(services)
     if not all([service.check() for service in services]):
         return 1
+    if args.target == "compose":
+        print("See deploy/README.md for image preparation and the service prepare commands.")
+        return 0
     if args.action == "setup":
         print(f"Next: scripts/dev.ps1 start {args.environment} or bash scripts/dev.sh start {args.environment}")
     print("[OK] offline check only. Database, administrator, login and conversation unverified.", flush=True)

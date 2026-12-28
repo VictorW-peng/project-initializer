@@ -291,7 +291,7 @@ def _copies_development_entry(stage, entry, target):
     return False
 
 
-def inspect_development_backend(root, part, report):
+def inspect_development_backend(root, part, report, *, startup=False):
     directory = part["dir"]
     dst = root / directory
     recipe = dst / "Dockerfile"
@@ -319,6 +319,9 @@ def inspect_development_backend(root, part, report):
     context = ".." if directory == "." else f"../{directory}"
     env_files = (f"    env_file:\n      - path: {context}/.env.local\n"
                  f"      - path: {context}/.env.local.local\n        required: false\n")
+    if startup:
+        env_files = (f"    env_file:\n      - path: {context}/.env.local\n"
+                     f"      - path: {context}/.env.local.compose.local\n        required: true\n        format: raw\n")
     if f"    build:\n      context: {context}\n      target: development\n" not in body or env_files not in body:
         report.errors.append("deploy/compose.dev.yaml 后端需使用 development 构建阶段及按序加载本地配置")
 
@@ -369,7 +372,7 @@ def inspect_component(root, role, part, m, visible, report):
     if has_modern_app_meta:
         _check_app_identity(dst, role, part, m, report)
         if template in ("java-backend", "python-backend"):
-            inspect_development_backend(root, part, report)
+            inspect_development_backend(root, part, report, startup="startup" in m)
 
     if template == "python-backend" and "application" in m["wiring"]:
         exporter = dst / "scripts/export_openapi.py"

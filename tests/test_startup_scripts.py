@@ -162,3 +162,23 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         self.assertIn("deferred", self.invoke("check", XJ_PUBLIC_KEY_FILE="fixture.pem",
                                              XJ_KID="test", XJ_AUDIENCE="test", XJ_RESOURCE_CODE="test"))
         self.assertIn("light_app", (self.root / "docs/STATUS.md").read_text("utf-8"))
+
+    def test_container_override_and_production_isolation(self):
+        database = setting("DATABASE__URL", kind="url")
+        database["sources"]["compose"] = ["container_process", "container_private"]
+        self.generate("python-react", inputs={"backend": [database]})
+        private = self.backend / ".env.local.compose.local"
+        write_text(private, "DATABASE__URL=postgresql+psycopg://db@127.0.0.1/demo")
+        flag = "-Target" if WINDOWS else "--target"
+        out = self.invoke("check", flag, "compose", code=1)
+        self.assertIn("container_address", out)
+        dev = (self.root / "deploy/compose.dev.yaml").read_text("utf8")
+        self.assertNotIn(".env.local.local", dev)
+        self.assertIn('PROJECT_ID: "widget"', dev)
+        production = (self.root / "deploy/compose.yaml").read_text("utf8")
+        self.assertIn("DATABASE_MIGRATION_MODE", production)
+        self.assertIn("validate", production)
+        for text in (production, dev):
+            self.assertNotIn("DATABASE_MIGRATION_CREDENTIAL_FILE", text)
+            self.assertNotIn("FIRST_ADMIN_FILE", text)
+        self.assertIn("auto", (self.root / "deploy/README.md").read_text("utf8"))

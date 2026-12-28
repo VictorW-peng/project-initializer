@@ -302,11 +302,17 @@ def bridge_environment(manifest, role, environment):
         values.update(AGENT_ID="${AGENT_ID:?Set AGENT_ID}", SERVER_PORT=contract("agent")["docker"]["container_port"])
         if environment == "production":
             values["POSTGRESQL_DATABASE_URL"] = "${POSTGRESQL_DATABASE_URL:?Set POSTGRESQL_DATABASE_URL}"
+        if "startup" in manifest:
+            values["AGENT_ID"] = manifest["project"]["id"] + "-agent"
+            values.pop("POSTGRESQL_DATABASE_URL", None)
         return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
     if not manifest["wiring"].get("agent_bridge") or role not in ("agent", "backend"):
         return ""
     values = {"AGENT_BRIDGE_ENABLED": "true", "AGENT_BRIDGE_TOKEN": "${AGENT_BRIDGE_TOKEN:?Set AGENT_BRIDGE_TOKEN}"}
     binding = "${AGENT_ID:?Set AGENT_ID}"
+    if "startup" in manifest:
+        binding = manifest["project"]["id"] + "-agent"
+        values.pop("AGENT_BRIDGE_TOKEN")
     if role == "agent":
         values.update(
             AGENT_ID=binding, AGENT_AUTH_MODE="required",
@@ -315,6 +321,8 @@ def bridge_environment(manifest, role, environment):
         )
     else:
         values["AGENT_BRIDGE_APP_ID"] = binding
+    if "startup" in manifest:
+        values.pop("AGENT_BRIDGE_BASE_URL", None)
     return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
 
 
@@ -329,7 +337,7 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
         port = item["ports"]["http"]
         context = ".." if item["dir"] == "." else f"../{item['dir']}"
 
-        if role == "agent" and not is_light(manifest) and (
+        if "startup" not in manifest and role == "agent" and not is_light(manifest) and (
                 (dev and not manifest["wiring"].get("agent_bridge"))
                 or any(contract(c["template"]).get("docker") is None for c in components.values())):
             services.append(_template("deploy/agent.yaml").format(
@@ -371,8 +379,15 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
         else:
             block.append(f'    image: "${{{image_var}}}"\n')
 
+        startup = "startup" in manifest and template in ("java-backend", "python-backend", "agent")
+        if startup:
+            path = f"{context}/.env.local.compose.local" if dev else f"./.env.{role}.production"
+            block.append("    env_file:\n")
+            if dev and role != "agent":
+                block.append(f"      - path: {context}/.env.local\n")
+            block.append(f"      - path: {path}\n        required: true\n        format: raw\n")
         if role == "agent":
-            if dev:
+            if dev and not startup:
                 block.append(f"    env_file:\n      - path: {context}/.env.{environment}\n        required: false\n")
             block.append(
                 f"    environment:\n"
@@ -422,10 +437,10 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
                 block.append("    depends_on:\n" + "".join(f"      - {dep}\n" for dep in deps))
             block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
         else:
-            if dev and template in ("java-backend", "python-backend"):
+            if dev and not startup and template in ("java-backend", "python-backend"):
                 block.append(f"    env_file:\n      - path: {context}/.env.local\n"
                              f"      - path: {context}/.env.local.local\n        required: false\n")
-            elif dev:
+            elif dev and not startup:
                 block.append(f"    env_file:\n      - {context}/.env.{environment}\n")
             port_key = spec.get("port_key", "SERVER_PORT")
             host_key = _host_env_key(template, port_key)
@@ -450,6 +465,11 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
                 block.append(f'      {host_key}: "0.0.0.0"\n')
             block.append(f'      {port_key}: "{internal}"\n')
             block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
+        if startup:
+            identity = f'      PROJECT_ID: "{manifest["project"]["id"]}"\n'
+            if not dev:
+                identity += '      DATABASE_MIGRATION_MODE: "validate"\n'
+            block = [line.replace("    environment:\n", "    environment:\n" + identity) for line in block]
         services.append("".join(block))
 
     if not dev and "agent" in components and not any(contract(c["template"]).get("docker") is None for c in components.values()):
@@ -548,6 +568,8 @@ def render(root: Path, manifest: dict) -> None:
     _git_files(root, components)
     _documents(root, manifest, components)
     _scripts(root / "scripts", manifest, components)
+    if "startup" in manifest:
+        _merge(root / "deploy/README.md", _template("deploy/startup.md"))
     write_text(root / "deploy/compose.yaml", _compose(manifest, "production", project["public_path"]))
     write_text(root / "deploy/compose.dev.yaml", _compose(manifest, "local", project["public_path"]))
     if "frontend" in components and components["frontend"]["template"] in LEGACY_TEMPLATES:
