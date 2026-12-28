@@ -75,7 +75,7 @@ def matches(actual, expected):
     if not found:
         return False
     numbers = tuple(int(n or 0) for n in found.groups())
-    for part in expected.replace(" ", "").split(","):
+    for part in re.split(r"[, ]+", expected.strip()):
         match = re.fullmatch(r"(>=|<=|>|<|==)?(\d+(?:\.\d+){0,2})(?:\.x)?", part)
         if not match:
             return False
@@ -199,6 +199,8 @@ def reachable(key, value):
         host = (url.hostname or "").lower().rstrip(".")
         if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
             return False
+        if key == "API_PROXY_TARGET" and (url.scheme not in ("http", "https") or url.username is not None):
+            return False
         if key == "AGENT_BRIDGE_BASE_URL" and (url.scheme != "https" or url.username is not None
                                               or url.path not in ("", "/") or url.query or url.fragment):
             return False
@@ -245,6 +247,9 @@ class Service:
         bridge = PLAN["wiring"].get("agent_bridge")
         if role == "agent":
             self.fixed.update(AGENT_ID=PLAN["project"]["id"] + "-agent", SERVER_PORT=str(self.part["ports"]["http"]))
+            if not bridge and app.get("session_owner") != "agent":
+                self.fixed.update(AGENT_AUTH_MODE="development" if self.env == "local" else "required",
+                                  AGENT_API_PREFIX="/api", AGENT_LIGHT_ENABLED="false", AGENT_BRIDGE_ENABLED="false")
             if bridge:
                 port = PLAN["components"]["backend"]["ports"]["http"]
                 self.fixed.update(AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="true",
@@ -256,6 +261,10 @@ class Service:
         if args.target == "compose":
             self.fixed.pop("AGENT_BRIDGE_BASE_URL", None)
             self.fixed.pop("SERVER_PORT", None)
+            if role == "frontend" and app.get("session_owner") in ("agent", "backend"):
+                owner = app["session_owner"]
+                internal = PLAN["components"][owner]["container_port"]
+                self.fixed["API_PROXY_TARGET"] = f"http://{owner}:{internal}"
         self.private = self.folder / (f".env.{self.env}" if role == "agent" else f".env.{self.env}.local")
 
         self.native_private = self.private
@@ -288,6 +297,8 @@ class Service:
             prefix = self.role.upper() + "_CONTAINER_"
             self.layers.update(container_process={k[len(prefix):]: v for k, v in os.environ.items()
                                                   if k.startswith(prefix)}, container_private=settings(self.private))
+            if self.role == "frontend" and set(self.layers["container_private"]) - {"API_PROXY_TARGET"}:
+                raise ValueError("frontend container file must only contain API_PROXY_TARGET")
             if {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"} & self.layers["container_private"].keys():
                 raise ValueError(f"{self.role} forbidden credential in runtime file")
         if self.role != "agent":
@@ -308,8 +319,9 @@ class Service:
             if self.origins.get(key) in ("process", "environment_private", "private") and self.values[key] != expected:
                 raise ValueError(f"{self.role} {key} conflict ({self.origins[key]})")
         if self.fixed.get("XJ_ENTRY_ENABLED") == "true":
+            self.values.setdefault("XJ_FIRST_VISIT", "pending")
             for key in ("XJ_FIRST_VISIT", "XJ_LOCAL_MEMBER_IDS", "XJ_BASE_ROLE_KEY"):
-                if key in os.environ:
+                if self.args.target == "native" and key in os.environ:
                     self.fixed[key] = os.environ[key]
         self.values.update(self.fixed)
         conditions = self.conditions()
@@ -341,6 +353,10 @@ class Service:
                 print(f"[FAIL] {self.role} {key} {reason} {item['remedy']}")
                 ok = False
                 continue
+            if key == "AGENT_BRIDGE_TOKEN" and PLAN["wiring"].get("agent_bridge"):
+                print("[FAIL] configure AGENT_BRIDGE_TOKEN once with setup for backend,agent")
+                ok = False
+                continue
             if item.get("generate") == "token":
                 value = secrets.token_urlsafe(48)
             elif not sys.stdin.isatty() or not sys.stderr.isatty():
@@ -350,7 +366,7 @@ class Service:
             elif key in ("DATABASE__URL", "POSTGRESQL_DATABASE_URL", "DATABASE_URL"):
                 value = connection(key)
             else:
-                value = prompt(f"{self.role} {key} ({item['purpose']})", item["sensitive"])
+                value = prompt(f"{self.role} {key} ({item['purpose']})", item["sensitive"] or item["kind"] == "secret")
             if invalid(item, value):
                 raise ValueError(f"{key} invalid")
             self.additions[key] = value
@@ -429,6 +445,10 @@ class Service:
                       f"({self.origins.get(key, self.private.name)}) {item['remedy']}")
                 ok &= not block
         if self.args.target == "compose":
+            external = self.role == "frontend" and "API_PROXY_TARGET" not in self.fixed
+            if external and "API_PROXY_TARGET" not in self.layers["container_private"]:
+                print(f"[FAIL] frontend set API_PROXY_TARGET in {self.private.name} for Compose")
+                ok = False
             if self.data["database"] and not self.private.exists():
                 print(f"[FAIL] {self.role} create {self.private.name} with setup --target compose")
                 ok = False

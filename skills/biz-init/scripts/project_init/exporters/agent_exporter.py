@@ -35,6 +35,10 @@ def export_agent(root: Path, source: Path, manifest: dict) -> None:
     else:
         startup = ("使用服务脚本安装依赖并启动本地环境。访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。"
                    "开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。")
+    if "startup" in manifest:
+        startup = startup.replace("注入 AGENT_ID 并从项目根脚本启动", "由根脚本派生 AGENT_ID，按 setup 和 dev start 顺序启动")
+        startup = startup.replace("通过部署环境提供 `AGENT_ID` 和 `AGENT_BRIDGE_TOKEN`",
+                                  "运行 setup 一次配置两端 `AGENT_BRIDGE_TOKEN`，根脚本派生 `AGENT_ID`")
     write_text(dst / "docs/business-agent.md", guide.format(renderer=renderer, startup=startup))
     rules = dst / "AGENTS.md"
     write_text(rules, read_text(rules).rstrip() + "\n\n业务扩展见[智能体开发指南](docs/business-agent.md)。\n")

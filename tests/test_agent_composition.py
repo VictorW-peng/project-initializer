@@ -287,7 +287,7 @@ class AgentDeliveryTests(CommandCase):
             self.assertEqual(json.loads(expected["package-lock.json"]), reference)
         self.root = self.work / "added"
         self.front = self.root / "services/frontend"
-        self.new()
+        self.new("--project-id", "demo")
         before = read_text(self.front / "src/modules/home/manifest.ts")
         self.cli("add", "agent", "--target", self.root, *self.opts)
         for path, content in expected.items():
@@ -309,6 +309,23 @@ class AgentDeliveryTests(CommandCase):
                     self.assertIn(file.name, self.cli("doctor", self.root, ok=False))
                 finally:
                     write_text(file, original)
+
+    def test_python_append_preserves_startup_identity_and_private_files(self):
+        self.new("--project-id", "orders", base="python-react")
+        backend = self.root / "services/backend"
+        private = backend / ".env.local.local"
+        write_text(private, "DATABASE__URL=DO_NOT_PRINT")
+        old = read_json(self.root / "project-manifest.json")
+        original = private.read_bytes()
+        out = self.cli("add", "agent", "--target", self.root, *self.opts)
+        self.assertNotIn("DO_NOT_PRINT", out)
+        self.assertIn("business:agent:use", out)
+        self.assertEqual(original, private.read_bytes())
+        new = read_json(self.root / "project-manifest.json")
+        self.assertEqual(old["project"], new["project"])
+        self.assertEqual(old["wiring"]["application"], new["wiring"]["application"])
+        self.assertIn("setup", read_text(self.root / "docs/STATUS.md"))
+        self.cli("doctor", self.root)
 
     def test_api_without_chat(self):
         self.new()

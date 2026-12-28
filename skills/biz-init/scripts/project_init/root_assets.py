@@ -207,6 +207,8 @@ def _first_start(components, manifest):
         elif manifest["wiring"].get("agent_bridge"):
             lines.append("登录仍由应用后端管理。两个服务共用一次生成的 AGENT_BRIDGE_TOKEN。"
                          "无业务表的本机单进程助手可使用 SQLite。管理员单独分配助手和业务查询权限。")
+        lines.append("AGENT_ID 按项目派生。开发环境可延后配置模型，此时无法发送或重试。"
+                     "部署前核验模型、授权和实际对话。")
     if xinjing.owner(manifest):
         lines.append("芯境核验材料只配置在会话服务。仅芯境通道须预关联指定主体，首访不能领取管理权。")
     if "frontend" in components and not is_light(manifest) and "backend" not in components:
@@ -248,6 +250,10 @@ def _documents(root: Path, manifest: dict, components: dict) -> None:
         readme = readme.replace("| 检查本机环境", "| 配置与安装 | `.\\scripts\\setup.ps1` | "
                                 "`bash scripts/setup.sh` |\n| 检查本机环境")
         readme = readme.replace("集成待办", "首次启动清单")
+        readme = readme.replace("首次运行或依赖变化时执行安装", "setup 包含安装，依赖变化后重跑")
+        readme = readme.replace("部署前请先核对", "先阅读[容器开发与正式交付](deploy/README.md)。部署前请核对")
+        readme = readme.replace("检查中 `WARN` 表示待准备，`NOT CHECKED` 表示仍需按组件指南核对。",
+                                "检查中 `FAIL` 阻止启动，`deferred` 表示可延后，`unverified` 表示未在线验证。")
     _merge(root / "README.md", readme)
     _merge(root / "AGENTS.md", _template("project/AGENTS.md").format(
         name=project["name"], rules=rules, constraints=constraints))
@@ -306,6 +312,11 @@ def bridge_environment(manifest, role, environment):
             values["AGENT_ID"] = manifest["project"]["id"] + "-agent"
             values.pop("POSTGRESQL_DATABASE_URL", None)
         return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
+    if "startup" in manifest and role == "agent" and not manifest["wiring"].get("agent_bridge"):
+        mode = "development" if environment == "local" else "required"
+        return (f'      AGENT_ID: "{manifest["project"]["id"]}-agent"\n'
+                f'      AGENT_AUTH_MODE: "{mode}"\n      AGENT_BRIDGE_ENABLED: "false"\n'
+                + ('' if environment == "local" else '      AGENT_LIGHT_ENABLED: "false"\n      AGENT_API_PREFIX: "/api"\n'))
     if not manifest["wiring"].get("agent_bridge") or role not in ("agent", "backend"):
         return ""
     values = {"AGENT_BRIDGE_ENABLED": "true", "AGENT_BRIDGE_TOKEN": "${AGENT_BRIDGE_TOKEN:?Set AGENT_BRIDGE_TOKEN}"}
@@ -400,7 +411,7 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
                     block.append(f'      SERVER_PORT: "{internal}"\n'
                                  '      AGENT_LIGHT_ENABLED: "false"\n      AGENT_API_PREFIX: "/api"\n')
             block.append(bridge_environment(manifest, role, environment))
-            block.append(xinjing.compose(manifest, role))
+            block.append(xinjing.compose(manifest, role, root=True))
             if is_light(manifest) or dev:
                 probe = LIGHT_PREFIX + "/health" if is_light(manifest) else spec["runtime"]["health_path"]
                 block.append("    healthcheck:\n"
@@ -421,13 +432,21 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
                 api_target = f"http://backend:{_container_port(backend_item)}"
             else:
                 api_target = "${API_PROXY_TARGET:-http://host.docker.internal:15011}"
+                if "startup" in manifest:
+                    if dev:
+                        block.append(f"    env_file:\n      - path: {context}/.env.local.compose.local\n"
+                                     "        required: true\n        format: raw\n")
+                        api_target = None
+                    else:
+                        api_target = "${API_PROXY_TARGET:?Set API_PROXY_TARGET}"
             block.append(
                 f"    environment:\n"
                 f"      APP_ENV: production\n"
                 f'      FRONTEND_HOST: "0.0.0.0"\n'
                 f'      FRONTEND_PORT: "{internal}"\n'
-                f'      API_PROXY_TARGET: "{api_target}"\n'
             )
+            if api_target:
+                block.append(f'      API_PROXY_TARGET: "{api_target}"\n')
             if "agent" in components:
                 block.append(f'      AGENT_PROXY_TARGET: "http://agent:{_container_port(components["agent"])}"\n')
             if dev and xinjing.owner(manifest):
@@ -460,7 +479,7 @@ def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
             elif template in ("java-service", "python-service"):
                 block.append(f"      SERVICE_ENV: {environment}\n")
             block.append(bridge_environment(manifest, role, environment))
-            block.append(xinjing.compose(manifest, role))
+            block.append(xinjing.compose(manifest, role, root=True))
             if host_key:
                 block.append(f'      {host_key}: "0.0.0.0"\n')
             block.append(f'      {port_key}: "{internal}"\n')
@@ -512,7 +531,8 @@ def component_lines(manifest: dict, extension: str) -> list[str]:
 
 def _runner(root, manifest, components):
     plan = {"project": {"id": manifest["project"]["id"], "public_path": manifest["project"]["public_path"]},
-            "components": {k: {key: v[key] for key in ("dir", "template", "ports")}
+            "components": {k: {"dir": v["dir"], "template": v["template"], "ports": v["ports"],
+                               "container_port": _container_port(v)}
                            for k, v in components.items()}, "wiring": manifest["wiring"]}
     write_text(root / "startup.py", _template("scripts/startup.py").replace("{}  # @PLAN@", repr(plan)))
     write_text(root / "startup_contract.py", read_text(Path(__file__).with_name("startup_contract.py")))

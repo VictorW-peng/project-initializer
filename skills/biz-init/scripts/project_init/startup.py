@@ -38,7 +38,12 @@ def describe(plan, roles, declarations):
     for role in roles:
         data = declarations.get(role)
         if data is None:
-            report[role] = {"verified": False, "reason": "未拉取来源，执行前核对模板声明"}
+            part = plan["components"][role]
+            database = part["template"] in ("java-backend", "python-backend") or (
+                role == "agent" and app.get("session_owner") == "agent")
+            report[role] = {"verified": False, "reason": "未拉取来源，执行前核对模板声明",
+                            "identity": plan["project"]["id"] + "-" + role,
+                            "resources": ["PostgreSQL 专库、账号与授权"] if database else []}
             continue
         db = data["database"]
         report[role] = {
@@ -117,9 +122,18 @@ def apply_identity(directory, plan, role, declaration, *, write=False):
                 raise ValueError(error)
             slot = slots[0]
             value = slot[1]
-            if write and old in value and replacement not in value:
-                value = value.replace(old, replacement)
+            database_url = field in ("DATABASE_URL", "DATABASE__URL")
+            if write and value != replacement:
+                if database_url:
+                    value = re.sub(r"/" + re.escape(old) + r"(?=[?#]|$)", "/" + replacement, value)
+                elif value == old:
+                    value = replacement
                 text = text[:slot.start(1)] + value + text[slot.end(1):]
+            if database_url:
+                if not re.search(r"/" + re.escape(replacement) + r"(?=[?#]|$)", value):
+                    raise ValueError(error)
+            elif value != replacement:
+                raise ValueError(error)
         else:
             if (not re.fullmatch(r"[A-Za-z0-9_./:-]{3,}", old)
                     or not re.search("template|app_service_platform|REPLACE_WITH", old, re.I)):

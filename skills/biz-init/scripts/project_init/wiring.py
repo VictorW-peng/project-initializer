@@ -370,7 +370,10 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
                 check_python_bridge(backend)
             except ValueError as exc:
                 errors.append(str(exc))
-        warnings.append("运行前按环境注入 AGENT_ID、AGENT_BRIDGE_TOKEN，核验应用权限和正式认证，不使用示例身份")
+        if "startup" in manifest:
+            warnings.append("用根 setup 一次配置两端 AGENT_BRIDGE_TOKEN，另核验应用权限和正式认证")
+        else:
+            warnings.append("运行前按环境注入 AGENT_ID、AGENT_BRIDGE_TOKEN，核验应用权限和正式认证，不使用示例身份")
     if "frontend" not in parts:
         return
     front_dir = parts["frontend"]["dir"]

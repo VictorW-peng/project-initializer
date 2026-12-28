@@ -107,6 +107,9 @@ def parse(text, template, schema):
             if key in keys or not item["sources"]:
                 raise ValueError("inputs duplicate or missing sources")
             keys.add(key)
+            restricted = {"FIRST_ADMIN_FILE": "first_admin", "DATABASE_MIGRATION_CREDENTIAL_FILE": "migration"}
+            if key in restricted and item["scope"] != restricted[key]:
+                raise ValueError("inputs.scope")
             if item.get("generate") and (key, item["generate"]) not in {
                     ("TOKEN_SECRET", "token"), ("AGENT_BRIDGE_TOKEN", "bridge")}:
                 raise ValueError("inputs.generate")

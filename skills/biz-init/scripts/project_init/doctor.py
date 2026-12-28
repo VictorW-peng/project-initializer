@@ -398,7 +398,10 @@ def inspect_component(root, role, part, m, visible, report):
     if role == "agent":
         if is_light(m):
             light.check_service(dst, errors)
-            report.warnings.append("轻量应用运行前需部署方提供 AGENT_ID、PostgreSQL、首管、网页来源和模型设置")
+            if "startup" in m:
+                report.warnings.append("轻量应用按首次启动清单准备 PostgreSQL 和首管。开发缺模型时可登录但不能发送。")
+            else:
+                report.warnings.append("轻量应用运行前需部署方提供 AGENT_ID、PostgreSQL、首管、网页来源和模型设置")
         elif not m["wiring"].get("agent_bridge"):
             report.warnings.append("Agent 正式认证需按业务核验 AccessPolicy")
         app = read_json(dst / "application.json")

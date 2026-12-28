@@ -70,6 +70,20 @@ class StartupCLI(CommandCase):
             with self.assertRaisesRegex(ValueError, "DATABASE__URL"):
                 apply_identity(self.work, plan, "backend", declaration)
 
+    def test_project_id_is_an_exact_slot_even_if_template_contains_name(self):
+        from project_init.startup import apply_identity
+        from project_init.common import write_text
+        path = self.work / ".env.local"
+        data = {"identity": [dict(path=path.name, field="PROJECT_ID", derive="project_id",
+                                  expected="java-backend-template")]}
+        plan = {"project": {"id": "java"}}
+        write_text(path, "PROJECT_ID=java-backend-template")
+        apply_identity(self.work, plan, "backend", data, write=True)
+        self.assertEqual(path.read_text().strip(), "PROJECT_ID=java")
+        write_text(path, "PROJECT_ID=java-other")
+        with self.assertRaisesRegex(ValueError, "PROJECT_ID"):
+            apply_identity(self.work, plan, "backend", data)
+
     def test_add_preview_lists_only_new_requirements(self):
         from project_init.plan import MANIFEST, project_plan
         from test_cli import agent_source

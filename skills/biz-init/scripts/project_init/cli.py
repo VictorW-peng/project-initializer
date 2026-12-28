@@ -249,6 +249,7 @@ def main(argv=None):
             mode = args.source_mode or default_mode
             if args.dry_run:
                 old = doctor.read_manifest(root)
+                assembly.require_add_compatible(old, args.capability)
                 plan = assembly.additional_plan(old, args.capability, port, args.agent_entries)
                 preview(root, plan, [args.capability], configs, mode,
                         old_standards=old["standards"], add=args.capability, commit=False)

@@ -43,7 +43,7 @@ def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
         elif role == "agent":
             export_agent(root, sources["agent"], manifest)
         if "startup" in manifest:
-            startup.apply_identity(root / part["dir"], manifest, role, declarations[role], write=True)
+            startup.apply_identity(root / parts[role]["dir"], manifest, role, declarations[role], write=True)
     standards.merge(root, sources.get("app"), manifest, old_groups)
     directories = [root / parts[role]["dir"] for role in roles]
     standards.relocate(root, directories)
@@ -120,6 +120,11 @@ def create(target, manifest, configs, no_commit, *, progress=None):
             git(target, "commit", "-q", "-m", "chore: initialize project from platform templates",
                 "-m", "按所选平台模板初始化项目，集成前请核对 docs/STATUS.md 中的配置和待办。")
     return report
+
+
+def require_add_compatible(old, capability):
+    if "startup" not in old and capability != "algorithm":
+        raise ValueError("旧工程缺少启动声明，请独立评估接管后再追加有库服务")
 
 
 def additional_plan(old, capability, port, agent_entries=None):
@@ -214,8 +219,7 @@ def changes(root, work, old, manifest, capability, sources):
 
 def add(root, capability, port, configs, mode, agent_entries=None):
     old = doctor.read_manifest(root)
-    if "startup" not in old:
-        raise ValueError("旧工程缺少启动声明，仅支持体检和差异，请独立评估接管后再追加")
+    require_add_compatible(old, capability)
     manifest = additional_plan(old, capability, port, agent_entries)
     require_valid(root)
     with TemporaryDirectory(prefix=".project-add-", dir=root.parent) as folder:

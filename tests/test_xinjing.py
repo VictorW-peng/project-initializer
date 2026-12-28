@@ -175,7 +175,8 @@ class LoginDeliveryTests(CommandCase):
                         self.assertEqual([key for key, body in blocks.items() if "XJ_" in body], [role] if enabled else [])
                         if enabled:
                             self.assertIn('AUTH_LOGIN_MODE: "xinjing"', blocks[role])
-                            self.assertIn('XJ_FIRST_VISIT: "${XJ_FIRST_VISIT:-pending}"', blocks[role])
+                            self.assertIn('XJ_ENTRY_ENABLED: "true"', blocks[role])
+                            self.assertNotIn("XJ_PUBLIC_KEY_FILE:", blocks[role])
                     for ext in ("sh", "ps1"):
                         text = read_text(self.root / f"scripts/dev.{ext}")
                         self.assertEqual("XJ_PUBLIC_KEY_FILE" in text, enabled)

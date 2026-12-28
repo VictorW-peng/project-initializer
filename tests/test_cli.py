@@ -475,6 +475,8 @@ class IntegrationTests(CommandCase):
     def test_reject_bad_source_lock_before_identity_rewrite(self):
         src = self.work / "app"
         # A minimal malformed source must fail before any later template rewrites.
+        from test_startup_scripts import declaration
+        write_json(src / "react-frontend-template/startup.json", declaration("react-frontend", []))
         package = {"name": "sample", "version": "1.0.0", "dependencies": {"react": "19.0.0"}}
         write_json(src / "react-frontend-template/package.json", package)
         write_json(src / "react-frontend-template/package-lock.json",
@@ -785,6 +787,10 @@ class IntegrationTests(CommandCase):
         self.cli("doctor", self.root)
         old = read_json(self.root / MANIFEST)
         self.assertNotIn("initializer", old)
+        for extra in ([], ["--dry-run"]):
+            message = self.cli("add", "agent", "--target", self.root, "--source-mode", "local", *extra, ok=False)
+            self.assertIn("独立评估接管", message)
+            self.assertEqual(old, read_json(self.root / MANIFEST))
         self.assertEqual(old["project"]["version"], "2.3.4")
         self.assertFalse(old["wiring"]["agent"])
         self.assertNotIn("npm install", read_text(self.root / "docs/STATUS.md"))

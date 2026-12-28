@@ -85,6 +85,18 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         self.assertEqual(result.returncode, code, output)
         return output
 
+    def test_tool_range_and_special_inputs(self):
+        path = self.backend / "startup.json"
+        data = read_json(path)
+        data["tools"][0]["version"] = ">=3.13 <3.14"
+        write_json(path, data)
+        write_text(self.backend / "installed", "yes")
+        self.invoke("check", DATABASE__URL="DO_NOT_PRINT")
+        for key in ("FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"):
+            data["inputs"] = [setting(key)]
+            write_json(path, data)
+            self.invoke("check", code=2, **{key: "DO_NOT_PRINT"})
+
     def test_read_only_precedence_and_install(self):
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         for bash in ([False, True] if WINDOWS and BASH else [not WINDOWS]):
@@ -137,6 +149,8 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         items = {"backend": [setting(key, generate="bridge")],
                  "agent": [setting(key, agent=True, generate="bridge"), setting("OPENAI_API_KEY", agent=True)]}
         self.generate("java-react", ["agent"], items)
+        option = "-Services" if WINDOWS else "--services"
+        self.assertIn("backend,agent", self.invoke("setup", option, "agent", code=1))
         self.invoke("setup", code=0)
         left = self.backend / ".env.local.local"
         right = self.folders["agent"] / ".env.local"
@@ -157,21 +171,45 @@ if [[ -f fail-$1 ]]; then exit 1; fi
         write_text(agent / ".env.local", "POSTGRESQL_DATABASE_URL=DO_NOT_PRINT")
         for folder in self.folders.values():
             write_text(folder / "installed", "yes")
+        deploy = (self.root / "deploy/compose.dev.yaml").read_text("utf8")
+        self.assertNotIn("XJ_PUBLIC_KEY_FILE:", deploy)
         self.assertIn("XJ_PUBLIC_KEY_FILE", self.invoke("check", XJ_PUBLIC_KEY_FILE="missing.pem", code=1))
         write_text(agent / "fixture.pem", "fixture")
         self.assertIn("deferred", self.invoke("check", XJ_PUBLIC_KEY_FILE="fixture.pem",
                                              XJ_KID="test", XJ_AUDIENCE="test", XJ_RESOURCE_CODE="test"))
         self.assertIn("light_app", (self.root / "docs/STATUS.md").read_text("utf-8"))
 
+    def test_standalone_agent_uses_sqlite_without_bridge_or_light(self):
+        keys = ("AGENT_ID", "AGENT_API_PREFIX", "AGENT_LIGHT_ENABLED", "AGENT_BRIDGE_ENABLED", "AGENT_AUTH_MODE")
+        inputs = [setting(key, kind="string", sensitive=False, agent=True) for key in keys]
+        inputs.append(setting("POSTGRESQL_DATABASE_URL", agent=True, when={"storage": ["postgresql"]}))
+        self.generate("none", ["agent"], {"agent": inputs})
+        folder = self.folders["agent"]
+        write_text(folder / "installed", "yes")
+        self.invoke("dev", "start", "local")
+        self.invoke("dev", "start", "test")
+        self.assertEqual((folder / "events").read_text().splitlines(), ["start local", "start test"])
+        self.assertIn('AGENT_AUTH_MODE: "required"', (self.root / "deploy/compose.yaml").read_text("utf8"))
+
+    def test_external_frontend_uses_the_checked_container_endpoint(self):
+        self.generate("react-frontend")
+        compose = (self.root / "deploy/compose.dev.yaml").read_text("utf8")
+        self.assertIn("services/frontend/.env.local.compose.local", compose)
+        self.assertNotIn("host.docker.internal", compose)
+        self.assertNotIn("API_PROXY_TARGET:", compose)
+
     def test_container_override_and_production_isolation(self):
         database = setting("DATABASE__URL", kind="url")
         database["sources"]["compose"] = ["container_process", "container_private"]
-        self.generate("python-react", inputs={"backend": [database]})
+        proxy = setting("API_PROXY_TARGET", kind="url", sensitive=False, scope="public",
+                        sources={"compose": ["container_process", "container_private"]})
+        self.generate("python-react", inputs={"backend": [database], "frontend": [proxy]})
         private = self.backend / ".env.local.compose.local"
         write_text(private, "DATABASE__URL=postgresql+psycopg://db@127.0.0.1/demo")
         flag = "-Target" if WINDOWS else "--target"
         out = self.invoke("check", flag, "compose", code=1)
         self.assertIn("container_address", out)
+        self.assertNotIn("API_PROXY_TARGET", out)
         dev = (self.root / "deploy/compose.dev.yaml").read_text("utf8")
         self.assertNotIn(".env.local.local", dev)
         self.assertIn('PROJECT_ID: "widget"', dev)

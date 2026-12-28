@@ -19,9 +19,11 @@ def owner(manifest):
     return app["session_owner"] if app.get("login_mode") == "xinjing" else None
 
 
-def compose(manifest, role):
+def compose(manifest, role, *, root=False):
     if owner(manifest) != role:
         return ""
+    if root and "startup" in manifest:
+        return '      AUTH_LOGIN_MODE: "xinjing"\n      XJ_ENTRY_ENABLED: "true"\n'
     settings = {"AUTH_LOGIN_MODE": "xinjing"}
     for key in KEYS[1:]:
         settings[key] = "${" + key + ":-" + DEFAULTS.get(key, "") + "}"
@@ -294,7 +296,8 @@ def inspect(root, manifest, report):
                 or (dev and f'      - "{DEV_MOUNT}"\n' not in web)):
             report.errors.append(f"deploy/{name} 仅开发网页容器应只读挂载 {DEV_CONFIG}")
         declarations = re.findall(r"(?m)^ +(?:- )?(?:AUTH_LOGIN_MODE|XJ_\w+)[:=].*$", body)
-        if compose(manifest, role) not in blocks.get(role, "") or len(declarations) != len(KEYS):
+        expected = compose(manifest, role, root=True)
+        if expected not in blocks.get(role, "") or len(declarations) != len(expected.splitlines()):
             report.errors.append(f"deploy/{name} 芯境配置仅应交给 {role}")
     for ext in ("ps1", "sh"):
         _require(root, f"scripts/dev.{ext}", *(script(manifest, action, ext) for action in ("check", "start")))
