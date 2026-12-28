@@ -827,7 +827,9 @@ class IntegrationTests(CommandCase):
     def test_git_sources(self):
         self.require_ui_baseline()
         sources = self.work / "sources.json"
-        write_json(sources, {key: {"url": config["local_path"].as_uri(), "ref": config["ref"]}
+        # Match the committed pair checked by require_ui_baseline, even before release to main.
+        write_json(sources, {key: {"url": config["local_path"].as_uri(),
+                                   "ref": git(config["local_path"], "rev-parse", "HEAD")}
                              for key, config in configuration(None).items()})
         self.create("python-react", "agent", overrides=("--sources", sources, "--source-mode", "git"))
         self.assertNotIn("file://", read_text(self.root / MANIFEST))
@@ -835,11 +837,12 @@ class IntegrationTests(CommandCase):
     def test_interactive_git_confirm(self):
         repo = require_repo("agent")
         config = self.work / "mirror.json"
-        write_json(config, {"agent": {"url": repo.as_uri(), "ref": "main"}})
+        ref = git(repo, "branch", "--show-current") or "HEAD"
+        expected = git(repo, "rev-parse", ref)
+        write_json(config, {"agent": {"url": repo.as_uri(), "ref": ref}})
         with patch("builtins.input", side_effect=[str(self.root), "example", "none", "none", "agent", "", "y"]):
             self.cli("new", "--interactive", "--source-mode", "git", "--sources", config, "--no-commit")
         manifest = read_json(self.root / MANIFEST)
-        expected = git(repo, "rev-parse", "refs/heads/main")
         self.assertEqual(manifest["sources"]["repos"]["agent"]["commit"], expected)
         self.assertEqual(manifest["components"]["agent"]["source_commit"], expected)
         self.cli("doctor", self.root)
