@@ -1,4 +1,5 @@
 """The shared-port React host is selected by the application contract, never by port."""
+import ast
 import json
 import re
 
@@ -98,7 +99,29 @@ def proxy_edits(frontend, port):
     return edits
 
 
-def check_service(backend, errors):
+def _application_operations(text):
+    fixed = {"login", "logout", "me", "changePassword", "members", "roleOptions", "createMember",
+             "setRoles", "setStatus", "roles", "permissions", "createRole", "setPermissions"}
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    router = next((node for node in tree.body if isinstance(node, ast.FunctionDef)
+                   and node.name == "build_router"), None)
+    if not router:
+        return False
+    operations = [kw.value for node in ast.walk(router) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  for call in node.decorator_list if isinstance(call, ast.Call)
+                  for kw in call.keywords if kw.arg == "operation_id"]
+    names = [node.value for node in operations if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    dynamic = any(ast.unparse(node) == "query.name" for node in operations)
+    guarded = any(isinstance(node, ast.If) and "query.name in management.PERMISSION" in ast.unparse(node.test)
+                  and "query.name in {" in ast.unparse(node.test) and any(isinstance(s, ast.Raise) for s in node.body)
+                  for node in ast.walk(router))
+    return len(names) == len(fixed) and set(names) == fixed and len(operations) == len(fixed) + 1 and dynamic and guarded
+
+
+def check_service(backend, errors, *, startup=False):
     markers = {
         "app/bootstrap.py": ("bind_application(", 'include_router(application_router, prefix="/api")'),
         "app/business/agent.py": ("light.LocalClient(", "light.build_router(", "light.verify_admin", "build_access("),
@@ -112,8 +135,17 @@ def check_service(backend, errors):
         "app/business/light/service.py": ("def verify_admin(",),
         "scripts/export_application.py": ("application_schema(", "build_router(", "--output"),
         "app/business/light/README.md": ("light_app",),
-        "app/business/light/db/initialize_admin.sql": ("light_app",),
     }
+    if startup:
+        markers.update({
+            "app/bootstrap_admin.py": ("from .startup import main", '"admin-init"'),
+            "app/business/light/bootstrap_admin.py": ("def state(", "def validate(", "def create("),
+            "app/business/light/db/versions/0003_reserve_member_id.py": ('revision = "light_0003"', "def upgrade("),
+            "app/business/light_extensions.py": ("BusinessQuery(",),
+        })
+        markers["app/business/agent.py"] += ("light_extensions import", "query=")
+    else:
+        markers["app/business/light/db/initialize_admin.sql"] = ("light_app",)
     for name, required in markers.items():
         path = backend / name
         text = read_text(path) if path.is_file() else ""
@@ -122,7 +154,10 @@ def check_service(backend, errors):
         if name == "app/business/light/api.py":
             application = text.partition("\ndef build_xinjing_router(")[0]
             operations = re.findall(r'operation_id="(\w+)"', application)
-            if len(operations) != 14 or len(set(operations)) != 14:
+            if startup:
+                if not _application_operations(text):
+                    errors.append(f"{path} 应保留 13 个固定身份操作和有保留名检查的动态业务路由")
+            elif len(operations) != 14 or len(set(operations)) != 14:
                 errors.append(f"{path} 应提供 14 个独立应用操作")
 
 

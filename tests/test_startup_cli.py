@@ -99,6 +99,11 @@ class StartupCLI(CommandCase):
         self.assertIn("AGENT_BRIDGE_TOKEN", data["requirements"]["new_configuration"])
         self.assertNotIn("backend", data["requirements"])
         self.assertIn("business:agent:use", data["requirements"]["manual_permissions"])
+        self.assertEqual(data["requirements"]["agent"]["database"], "sqlite")
+        write_json(self.sources, {"app": {"local_path": str(self.app)}, "source_mode": "local"})
+        data = json.loads(self.cli("add", "algorithm", "--target", self.root, "--dry-run", "--sources", self.sources))
+        self.assertNotIn("migration", data["requirements"])
+        self.assertNotIn("session_change", data["requirements"])
 
     def test_upgrade_reports_required_delta_and_preserves_published_revision(self):
         from project_init.plan import MANIFEST, project_plan
@@ -108,6 +113,9 @@ class StartupCLI(CommandCase):
         folder = self.app / "python-backend-template"
         revision = Path("src/app/db/versions/0001.py")
         from project_init.common import write_text
+        scripts = ["src/app/db/startup/0001.sql", "src/app/db/startup/objects-0001.json"]
+        for script in scripts:
+            write_text(folder / script, "published")
         write_text(folder / revision, "initial")
         write_json(folder / "startup.json", spec)
         self.commit()
@@ -123,12 +131,16 @@ class StartupCLI(CommandCase):
         spec["inputs"] = [setting("NEW_SECRET")]
         spec["database"]["revisions"] = [dict(domain="app", **{"from": "one", "to": "two"})]
         write_json(folder / "startup.json", spec)
+        for script in scripts:
+            write_text(folder / script, "changed")
+        write_text(folder / "server/db/framework/V2.sql", "new")
         write_text(folder / revision, "unexpected mutation")
         self.commit()
         args = ["backend", "--target", self.root, "--sources", self.sources]
         report = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
         self.assertEqual(report["startup"]["new_required"][0]["key"], "NEW_SECRET")
-        self.assertIn("immutable_revision", [item["reason"] for item in report["conflicts"]])
+        self.assertEqual(3, sum(item["reason"] == "immutable_revision" for item in report["conflicts"]))
+        self.assertIn("services/backend/server/db/framework/V2.sql", report["impact_signals"]["migrations_added"])
         self.cli("template-sync", *args, "--to", "HEAD", "--adopt-template", ok=False)
         self.assertEqual((component / revision).read_text(), "initial")
 
@@ -144,11 +156,13 @@ class StartupCLI(CommandCase):
         owned = "app/business/light/service.py"
         customized = "app/business/light/api.py"
         ledger = "app/business/light/ledger.py"
-        spec["upgrade"]["light_managed"] = [owned, customized]
+        removed = "app/business/light/obsolete.py"
+        retained = "app/business/light/settings.py"
+        spec["upgrade"]["light_managed"] = [owned, customized, removed, retained]
         folder = self.app / "backend"
         write_json(folder / "startup.json", spec)
         component = self.root / "services/agent"
-        for path in (owned, customized, ledger):
+        for path in (owned, customized, ledger, removed, retained):
             write_text(folder / path, "base")
             write_text(component / path, "base")
         self.commit()
@@ -156,7 +170,10 @@ class StartupCLI(CommandCase):
         plan["components"]["agent"]["source_commit"] = base
         plan["sources"]["repos"]["agent"] = {"mode": "local", "ref": "main", "url": "", "commit": base}
         write_json(self.root / MANIFEST, plan)
-        added = "app/business/light/client.py"
+        added = "app/business/light/db/versions/0004_account.py"
+        (folder / removed).unlink()
+        spec["upgrade"]["light_managed"].remove(removed)
+        write_text(component / retained, "keep")
         spec["upgrade"]["light_managed"].append(added)
         write_text(folder / added, "new file")
         write_json(folder / "startup.json", spec)
@@ -169,6 +186,11 @@ class StartupCLI(CommandCase):
         write_json(self.sources, {"agent": {"local_path": str(self.app)}, "source_mode": "local"})
         args = ["agent", "--target", self.root, "--sources", self.sources]
         report = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertIn("services/agent/" + removed, report["safe_sync"]["delete"])
+        write_text(component / removed, "edited")
+        deletion = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertIn("services/agent/" + removed, [item["path"] for item in deletion["conflicts"]])
+        write_text(component / removed, "base")
         self.assertIn("services/agent/" + owned, report["safe_sync"]["replace"])
         self.assertIn("services/agent/" + customized, [v["path"] for v in report["conflicts"]])
         self.cli("template-sync", *args, "--to", "HEAD", "--adopt-template", ok=False)
@@ -179,6 +201,48 @@ class StartupCLI(CommandCase):
         self.assertEqual((component / added).read_text(), "new file")
         again = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
         self.assertNotIn("services/agent/" + added, [v["path"] for v in again["conflicts"]])
+        self.assertFalse((component / removed).exists())
+        target = git(self.app, "rev-parse", "HEAD")
+        finalize = ["template-finalize", *args, "--commit", target]
+        write_json(component / "startup.json", read_json(folder / "startup.json"))
+        self.cli(*finalize, ok=False)
+        for path in (retained, customized):
+            finalize.extend(["--verified-resolution", "services/agent/" + path])
+        self.cli(*finalize, "--dry-run")
+        write_json(component / "startup.json", spec)
+        self.cli(*finalize, "--dry-run", ok=False)
+        write_json(component / "startup.json", read_json(folder / "startup.json"))
+        write_text(component / customized, "<<<<<<< ours\n=======\n>>>>>>> theirs")
+        self.cli(*finalize, "--dry-run", ok=False)
+        write_text(component / customized, "merged")
+        self.assertIn("体检", self.cli(*finalize, ok=False))
+        self.assertEqual(read_json(self.root / MANIFEST)["components"]["agent"]["source_commit"], base)
         write_text(component / added, "business")
         again = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
         self.assertIn("services/agent/" + added, [v["path"] for v in again["conflicts"]])
+
+        # The previous fixture deliberately added ledger only to the project. Now reject even
+        # an upstream declaration which claims ownership of the business file.
+        write_json(folder / "startup.json", spec)
+        self.commit()
+        conflict = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertTrue(conflict["startup"]["write_blocked"])
+        spec["upgrade"]["light_managed"].remove(ledger)
+        spec["upgrade"]["light_managed"].append("app/business/light/*.py")
+        write_json(folder / "startup.json", spec)
+        self.commit()
+        unsafe = json.loads(self.cli("template-diff", *args, "--ref", "HEAD"))
+        self.assertTrue(unsafe["startup"]["write_blocked"])
+        self.assertTrue(unsafe["conflicts"])
+        self.cli("template-sync", *args, "--to", "HEAD", ok=False)
+        self.assertEqual((component / ledger).read_text(), "base")
+
+        from unittest.mock import patch
+        from project_init.doctor import Report
+        write_text(component / added, "new file")
+        with patch("project_init.template_diff.doctor.inspect", return_value=Report()) as inspect:
+            self.cli(*finalize)
+            inspect.assert_called_once()
+        self.assertEqual(read_json(self.root / MANIFEST)["components"]["agent"]["source_commit"], target)
+        self.assertEqual((component / retained).read_text(), "keep")
+        self.assertEqual((component / customized).read_text(), "merged")

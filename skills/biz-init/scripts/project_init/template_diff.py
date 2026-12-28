@@ -186,7 +186,12 @@ def _startup_changes(trees, spec, manifest, role):
     for version, tree in trees.items():
         folder = tree / spec["source_subdir"]
         if (folder / "startup.json").is_file():
-            declaration = startup.load(folder, spec["id"], startup.schema())
+            try:
+                declaration = startup.load(folder, spec["id"], startup.schema())
+            except ValueError:
+                if not (role == "agent" and is_light(manifest) and "startup" in manifest):
+                    raise
+                continue
             if "startup" in manifest:
                 startup.apply_identity(folder, manifest, role, declaration, write=True)
             data[version] = declaration
@@ -204,21 +209,23 @@ def _startup_changes(trees, spec, manifest, role):
     return report, data
 
 
-def _light_files(declaration):
-    names = declaration["upgrade"]["light_managed"]
-    allowed = {"__init__.py", "api.py", "client.py", "management.py", "schemas.py", "security.py",
-               "service.py", "settings.py", "xinjing.py", "xinjing_schemas.py", "xinjing_ticket.py",
-               "bootstrap_admin.py", "README.md", "db/__init__.py", "db/v1.py", "db/v2.py",
-               "db/versions/0001_light.py", "db/versions/0002_xinjing.py",
-               "db/versions/0003_reserve_member_id.py"}
-    if set(names) - {"app/business/light/" + name for name in allowed}:
-        raise ValueError("未审核的轻量身份清单，保留业务目录并核对来源")
-    return set(names)
+def _light_files(declaration, files):
+    # Both declarations come from isolated Git revisions, never from the working project.
+    names = set(declaration["upgrade"]["light_managed"])
+    available = {inner for scope, inner, _ in files.values() if scope == "backend"}
+    for name in names:
+        if (name not in available or not re.fullmatch(
+                r"app/business/light/(?:[a-z_][a-z_0-9]*\.py|README\.md|db/(?:__init__|v[0-9]+)\.py"
+                r"|db/versions/[0-9]+_[a-z_0-9]+\.py)", name)
+                or Path(name).stem in {"ledger", "light_extensions"}):
+            raise ValueError("未审核的轻量身份清单")
+    return names
 
 
 def _published(path):
     return ("/versions/" in "/" + path or "/migrations/" in "/" + path
             or "/db/framework/" in "/" + path or "/db/business/" in "/" + path
+            or re.fullmatch(r"src/app/db/startup/(?:[0-9]+[.]sql|objects-[0-9]+[.]json)", path) is not None
             or re.fullmatch(r"app/business/light/db/v[0-9]+[.]py", path) is not None)
 
 
@@ -267,9 +274,6 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         modern and (not startup_report["supported"] or shas["base"] != part.get("source_commit"))
         or not modern and "target" in declarations)
     old_light, new_light = set(), set()
-    if is_agent and is_light(manifest) and startup_report["supported"]:
-        old_light = _light_files(declarations["base"])
-        new_light = _light_files(declarations["target"])
     staged = set()
     if modern and (target / ".git").exists():
         staged = set(git(target, "diff", "--cached", "--name-only", "-z", "--", part["dir"]).split("\0"))
@@ -288,6 +292,18 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
     expected_files = {}
     safe_sync = {"add": [], "replace": [], "delete": []}
     conflicts = []
+    if modern and is_agent and is_light(manifest):
+        try:
+            old_light = _light_files(declarations["base"], base_map)
+            new_light = _light_files(declarations["target"], target_map)
+            paths = old_light | new_light
+            if len({name.casefold() for name in paths}) != len(paths):
+                raise ValueError("清单路径大小写冲突")
+        except (KeyError, ValueError):
+            old_light, new_light = set(), set()
+            startup_report["write_blocked"] = True
+            conflicts.append({"path": (Path(part["dir"]) / "startup.json").as_posix(),
+                              "reason": "untrusted_light_manifest"})
     framework_overrides = []
     merge_files = []
     protected_business = []
@@ -313,11 +329,15 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         expected_files[rel] = base_hash
         is_protected = _match_any(scope, inner, protected)
         is_merge = _match_any(scope, inner, merge)
-        if modern and rel in staged and base_hash != target_hash:
+        if modern and base_hash and _published(inner) and base_hash != target_hash:
+            conflicts.append({"path": rel, "reason": "immutable_revision"})
+            startup_report["write_blocked"] = True
+            continue
+        if modern and rel in staged and (base_hash != target_hash or inner in old_light | new_light):
             conflicts.append({"path": rel, "reason": "staged_change"})
             continue
         if scope != "frontend" and inner in old_light | new_light:
-            if inner not in new_light or not target_entry or (base_entry and inner not in old_light):
+            if (target_entry and inner not in new_light) or (base_entry and inner not in old_light):
                 conflicts.append({"path": rel, "reason": "light_ownership_changed"})
                 continue
             if not base_entry:
@@ -331,12 +351,11 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
                     conflicts.append({"path": rel, "reason": "custom_light_file"})
                     continue
             is_protected = False
-        if modern and inner == "startup.json":
+        if modern and inner in {"startup.json", "template.json"}:
             is_merge = True
-        if modern and base_hash and _published(inner) and base_hash != target_hash:
-            conflicts.append({"path": rel, "reason": "immutable_revision"})
-            startup_report["write_blocked"] = True
-            continue
+            ours = _safe_target(target, rel)
+            if not target_hash or not ours.is_file() or _sha256(ours) != target_hash:
+                startup_report.setdefault("metadata_pending", []).append(rel)
         if base_hash == target_hash:
             if is_protected or is_merge:
                 unchanged += 1
@@ -372,7 +391,7 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
             entry_or_deploy_changed.append(rel)
         if change in ("added", "deleted") and _match_any(scope, inner, effective_entry_globs):
             entry_changes.append(f"{rel} ({change})")
-        if change == "added" and ("/versions/" in f"/{inner}" or "/migrations/" in f"/{inner}"):
+        if change == "added" and _published(inner):
             migration_additions.append(rel)
 
         ours_path = _safe_target(target, rel)
@@ -692,7 +711,7 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
 
 
 def finalize_component(target: Path, role: str, commit: str, *, ref: str | None = None,
-                       dry_run: bool = False, configs=None, mode="local") -> dict:
+                       dry_run: bool = False, configs=None, mode="local", verified_resolution=()) -> dict:
     """Atomically update project-manifest.json and component application.json after full upgrade."""
     target = target.resolve()
     manifest = doctor.read_manifest(target)
@@ -708,14 +727,24 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
     if ref is not None and (not isinstance(ref, str) or not re.fullmatch(r"[\w][\w./-]*", ref) or ".." in ref):
         raise ValueError(f"无效的来源 ref {ref!r}")
 
+    if verified_resolution and "startup" not in manifest:
+        raise ValueError("存量项目不能确认现代启动项目的升级冲突")
     if "startup" in manifest:
         if not configs:
             raise ValueError("需提供可信模板来源复查升级状态")
         comparison = diff_component(target, role, normalized_commit, configs, mode)
-        if (comparison["startup"]["write_blocked"] or comparison["conflicts"]
-                or any(comparison["safe_sync"].values())
-                or any(Path(item["path"]).name == "startup.json" and
-                       item["ours_sha256"] != item["target_sha256"] for item in comparison["merge_files"])):
+        verified = set(verified_resolution)
+        for conflict in comparison["conflicts"]:
+            path = conflict["path"]
+            if path not in verified or conflict["reason"] not in {"custom_light_file", "modified_in_both"}:
+                raise ValueError(f"未解决的升级冲突 {path}，保留原来源")
+            local = _safe_target(target, path)
+            if (not local.is_file() or _published(path.removeprefix(part["dir"] + "/"))
+                    or re.search(rb"(?m)^(?:<<<<<<< |=======\r?$|>>>>>>> )", local.read_bytes())):
+                raise ValueError(f"不能接受此冲突的解决结果 {path}")
+            verified.remove(path)
+        if (verified or comparison["startup"]["write_blocked"] or comparison["startup"].get("metadata_pending")
+                or any(comparison["safe_sync"].values())):
             raise ValueError("升级仍有冲突、待同步文件或未合并的启动声明，保留原来源")
     spec = contract(part["template"])
     repo_key = spec["source_repo"]

@@ -252,9 +252,30 @@ for (const base of ['/', '/tools/']) {
         self.check_targets(15016)
         self.assertTrue((self.front / "src/modules/agent/AgentHome.tsx").is_file())
 
+    def test_startup_identity_and_extension_contract(self):
+        self.new("--capabilities", "agent", "--agent-entry", "api")
+        api = self.agent / "app/business/light/api.py"
+        original = read_text(api)
+        for before, after in [('operation_id="login"', 'operation_id="logout"'),
+                              ('operation_id="login"', 'operation_id="other"'),
+                              ("operation_id=query.name", 'operation_id="example"'),
+                              ("query.name in management.PERMISSION", "False")]:
+            write_text(api, original.replace(before, after))
+            self.assertIn("api.py", self.cli("doctor", self.root, ok=False))
+        write_text(api, original)
+        ext = self.agent / "app/business/light_extensions.py"
+        write_text(ext, read_text(ext).replace('name="example"', 'name="orders"') + '\nraise RuntimeError()\n')
+        self.cli("doctor", self.root)
+        ext.unlink()
+        (self.agent / "app/bootstrap_admin.py").unlink()
+        out = self.cli("doctor", self.root, ok=False)
+        for name in ("light_extensions.py", "bootstrap_admin.py"):
+            self.assertIn(name, out)
+
     def test_missing_light_modules(self):
         export = assembly.export_agent
-        files = ("__init__.py", "db/__init__.py", "security.py")
+        files = ("__init__.py", "db/__init__.py", "security.py", "bootstrap_admin.py",
+                 "db/versions/0003_reserve_member_id.py")
 
         def incomplete(root, source, plan):
             export(root, source, plan)

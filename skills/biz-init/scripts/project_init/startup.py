@@ -46,11 +46,19 @@ def describe(plan, roles, declarations):
                             "resources": ["PostgreSQL 专库、账号与授权"] if database else []}
             continue
         db = data["database"]
+        owner = app.get("session_owner", "none")
+        sqlite = role == "agent" and owner != "agent"
+        fixed = {"role": role, "light": str(owner == "agent").lower(), "session_owner": owner,
+                 "bridge": str(bool(plan["wiring"].get("agent_bridge"))).lower(),
+                 "login_mode": app.get("login_mode", "local"),
+                 "storage": "sqlite" if sqlite else "postgresql" if db else "none"}
         report[role] = {
             "verified": True, "identity": plan["project"]["id"] + "-" + role, "tools": data["tools"],
-            "database": db and db["engine"], "privileges": db["privileges"] if db else [],
+            "database": "sqlite" if sqlite else db and db["engine"],
+            "privileges": db["privileges"] if db and not sqlite else [],
             "inputs": [{"key": item["key"], "when": item["when"], "required": item["required"]}
-                       for item in data["inputs"] if item["scope"] in ("runtime", "public")],
+                       for item in data["inputs"] if item["scope"] in ("runtime", "public")
+                       and all(k not in fixed or fixed[k] in values for k, values in item["when"].items())],
         }
     report["session_owner"] = app.get("session_owner", "none")
     report["pages"] = plan["wiring"].get("agent_entries", [])

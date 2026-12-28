@@ -64,6 +64,8 @@ def parser():
     fin.add_argument("role", help="组件角色，如 frontend、backend、agent、algorithm")
     fin.add_argument("--target", type=Path, default=Path.cwd())
     fin.add_argument("--sources", type=Path)
+    fin.add_argument("--verified-resolution", action="append", default=[],
+                     help="已人工解决且复验的定制冲突路径，相对项目根，可重复")
     fin.add_argument("--source-mode", choices=("local", "git"))
     fin.add_argument("--commit", required=True, help="已对齐的目标模板完整 40/64 位 commit SHA")
     fin.add_argument("--ref", help="可选：同步更新来源分支/tag 名称")
@@ -170,9 +172,11 @@ def preview(root, manifest, roles, configs, mode, *, old_standards=(), **flags):
             requirements.update(added_roles=list(roles),
                                 new_configuration=["AGENT_BRIDGE_TOKEN", "AGENT_ID", "AGENT_BRIDGE_APP_ID"]
                                 if bridge else [],
-                                manual_permissions=["business:agent:use", "业务查询权"] if bridge else [],
-                                session_change="保留应用登录和首管" if bridge else "按装配结果核对登录入口",
-                                migration="按新增域及框架版本复核，未连接数据库")
+                                manual_permissions=["business:agent:use", "业务查询权"] if bridge else [])
+            if "agent" in roles:
+                requirements["session_change"] = "保留应用登录和首管" if bridge else "按装配结果核对登录入口"
+                if requirements["agent"].get("database") == "postgresql":
+                    requirements["migration"] = "按新增域及框架版本复核，未连接数据库"
         flags["requirements"] = requirements
     print(json.dumps({"target": root.as_posix(), "source_mode": mode, **flags, **plan},
                      ensure_ascii=False, indent=2))
@@ -221,6 +225,7 @@ def main(argv=None):
             result = template_diff.finalize_component(
                 root, args.role, args.commit, ref=args.ref, dry_run=args.dry_run,
                 configs=configs, mode=args.source_mode or manifest["sources"]["mode"],
+                verified_resolution=args.verified_resolution,
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0

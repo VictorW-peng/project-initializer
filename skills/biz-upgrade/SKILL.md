@@ -78,6 +78,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
      python -B "<skill_dir>/../biz-init/scripts/cli.py" template-finalize <role> \
        --target "<业务仓>" --commit <target_commit> [--ref <branch|tag>] [--source-mode git|local] [--sources <path>]
      ```
+   - 新版项目若经人工合并并复验，仍需保留定制差异，逐个核对 template-diff 中的 `modified_in_both` 或 `custom_light_file` 路径。在收尾命令逐项加 `--verified-resolution <相对项目根的路径>`，先用 `--dry-run` 重算。未决冲突、待同步项、未合并的版本声明、历史修订改写及来源异常均不能这样放行。
    - 验证未通过或仅完成部分时保持原 `source_commit` 不变，向用户列出已完成项、验证结果与未完成项，便于零成本放弃分支。
 
 ## 红线

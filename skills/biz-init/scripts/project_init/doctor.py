@@ -397,7 +397,7 @@ def inspect_component(root, role, part, m, visible, report):
 
     if role == "agent":
         if is_light(m):
-            light.check_service(dst, errors)
+            light.check_service(dst, errors, startup="startup" in m)
             if "startup" in m:
                 report.warnings.append("轻量应用按首次启动清单准备 PostgreSQL 和首管。开发缺模型时可登录但不能发送。")
             else:
