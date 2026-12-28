@@ -2,13 +2,13 @@
 
 ## 评审摘要
 
-- 当前轮次　2 / 3（无追加授权轮次）
+- 当前轮次　3 / 3（无追加授权轮次，终轮增量复审）
 - 本次操作　增量复审
-- 评审结论　**代码评审通过，验收待完成**（适用于提交 `23f98ded91b333bab547bbdc78af2d90082daf9c`，比较基准 `main` `66dc8e6cbbc01bc455769cae415fc9dfd57ed88e`，增量复审范围 `a563c7c554a83308b2a169a4ec5ec9e683bff87b..23f98ded91b333bab547bbdc78af2d90082daf9c` 共 4 个提交，评审前工作区干净）
-- 未解决阻塞项　0 项（首轮 6 项阻塞项 `R01`–`R06` 及工单 05 Java 公开建议确认补充项均已修复并复验通过；待复验 0 项）
-- 非阻塞建议　0 项待处理（首轮 3 项 P2 建议 `R07`–`R09` 已一并采纳并复验通过）
-- 必要验收　0 / 11（`A1`–`A11` 完整端到端通过数 / 总数；明确取消项 0 项；失败项 0 项；本仓离线生成物、脚本入口及基于两模板仓已提交版本的跨仓离线装配接缝均已验证通过，剩余平台与模板真实运行联验及原生 Linux / Docker 证据缺口 `A1`–`A11` 单列于下节，未验项不记通过）
-- 下一步　结束本仓代码评审；待平台统筹三仓固定提交版完成 `A1`–`A11` 真实组合联验后补录在线验收证据（仅核对证据不计代码评审轮次）。
+- 评审结论　**代码评审通过，验收待完成**（适用于提交 `1636fb62325142ce0cbf2472058b96acb87407ee`，比较基准 `main` `66dc8e6cbbc01bc455769cae415fc9dfd57ed88e`，本轮增量复审范围 `23f98ded91b333bab547bbdc78af2d90082daf9c..1636fb62325142ce0cbf2472058b96acb87407ee` 共 1 个提交，全分支累计 17 个提交，评审前工作区干净）
+- 未解决阻塞项　0 项（首轮 `R01`–`R06`、工单 05 Java 公开建议确认补充项，以及第 2 轮后平台联验暴露的工单 04 / `R01` 关联根向导 Node 版本解析项 `R10` 均已修复并复验通过；待复验 0 项）
+- 非阻塞建议　0 项待处理（首轮 3 项 P2 建议 `R07`–`R09` 已采纳并复验通过）
+- 必要验收　0 / 11（`A1`–`A11` 跨平台全矩阵完整通过数 / 总数；明确取消项 0 项；失败项 0 项；本仓离线生成物、双端脚本探测及五组合 `new` / `doctor` 已通过，平台已在 Windows 对 `Python + React + Agent` 完成复用离线依赖后的根 `dev.ps1 start local -Services frontend` 与真实 Chromium 登录、抽屉开通、无模型提示、草稿保留及禁发实测，但根向导 `npm ci` 初次安装、原生 Linux 与正式容器镜像及 `A1`–`A11` 其余在线联验缺口仍未完成，单列于下节，未验项绝不记通过）
+- 下一步　结束本仓全部代码评审（3 / 3 轮已收官且无未决代码阻塞项）；由平台继续统筹补齐根向导 `npm ci` 初次安装、原生 Linux / 正式镜像容器与 `A1`–`A11` 其余跨仓在线验收证据（后续仅核对验收证据不计代码评审轮次）。
 
 ## 问题记录
 
@@ -23,6 +23,7 @@
 | `R07` | P2 | 已采纳 | `skills/biz-init/assets/templates/scripts/startup.ps1:8-15`。Windows 存在系统 `py.exe` 启动器但 Python 3.13.x 仅在 `PATH`（未写入注册表）时运行根 `*.ps1` 脚本。 | 原 `startup.ps1` 检测到 `py.exe` 即固定使用 `-3.13`，不回退 `PATH` 上的 `python.exe`。 | 提交 `7cd4767` 已先探测 `py.exe -3.13` 退出码，不可用时清空并回退 `PATH` 上的 `python.exe`，`test_unavailable_py_falls_back_to_path` 复验通过。 |
 | `R08` | P2 | 已采纳 | `skills/biz-init/assets/templates/scripts/startup.py:30,455-469`。对 `python-service` 或 `algorithm` 设置 `SERVICE_VENV` 或仅以 `cli` 模式安装后运行根 `check`。 | 原 `Service.installed()` 未消费 `SERVICE_VENV` 且未核对 `.service-mode == "http"`。 | 提交 `7cd4767` 已对 `python-service` 支持 `SERVICE_VENV` 并校验 `.service-mode` 为 `http`，`test_python_service_custom_http_receipt` 复验通过。 |
 | `R09` | P2 | 已采纳 | `skills/biz-init/scripts/project_init/startup.py:48-61`、`skills/biz-init/scripts/project_init/cli.py:170-180`。对桥接/独立 SQLite `agent` 执行 `new --dry-run`，或执行 `add algorithm --dry-run`。 | 原预览对桥接/独立 `agent` 仍展示 `postgresql` 与不适用条件项，对无库 `algorithm` 追加仍输出会话和迁移提示。 | 提交 `f141737` 已按装配固定维度裁剪预览 `inputs`、默认 `sqlite` 存储及权限，并仅在追加 `agent`（及启用 PostgreSQL）时输出会话与迁移提示，`test_add_preview_lists_only_new_requirements` 复验通过。 |
+| `R10` | P1 | 复验通过 | `skills/biz-init/assets/templates/scripts/startup.py:73-75,104-113`；关联工单 `04` 与 `R01` 根向导工具探测路径、前端组件 `startup.json`（`node` `>=22 <25`）及 `react-frontend-template` `project.ps1:7` / `project.sh:6`。第 2 轮后平台在 Windows PowerShell 5.1 运行含前端派生项目的根 `check` / `setup` / `dev.ps1 start local -Services frontend`（`node --version` 输出 `v24.18.0` 或 `v20.22.0`）时触发。 | 原 `has_tool()` 将 `node --version` 带 `v` 前缀的输出直接交给 `matches()` 的 `\b(\d+)`，`v` 与主版本号之间无单词边界，导致跳过主版本号而误取次版本号比较，使合规的 `v24.18.0`、`v22.5.1` 被误拒（报 `tool_version node >=22 <25`），而不合规的 `v20.22.0` 与非标准输出 `unknown 22.5.1` 被误放行。 | 第 3 轮核验提交 `1636fb6` 已在 `has_tool()` 对 `name == "node"`（含 `nodejs` 归一化）强制 `re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)", output.strip())` 精确提取 `主.次.补丁` 后再走范围比较，保留退出码、`tools_env()` 白名单隔离及其他工具规则。本机 PowerShell 与 Git Bash 双端单测 `test_node_version_uses_major_after_v` 及平台 Windows `Python + React + Agent` 派生项目 `dev.ps1 start local -Services frontend` 实测均通过。 |
 
 ### 阻塞项最小修复与定位补充
 
@@ -47,22 +48,27 @@
 - **`R06`（`skills/biz-init/assets/templates/scripts/startup.py`）**：
   - 位置：第 347–376 行 `Service.collect()`。
   - 最小修复：在 `self.env == "test"`、`self.args.target == "native"`、`self.conditions()["storage"] == "postgresql"` 且 `"DATABASE_MIGRATION_MODE"` 未由任何来源显式设置时，若 `sys.stdin.isatty() and sys.stderr.isatty()` 则提示确认测试库是否为独立专库，确认后 `self.additions["DATABASE_MIGRATION_MODE"] = "auto"`；否认或非交互终端不挂起、不写入 `auto`。
+- **`R10`（工单 04 / `R01` 关联路径，`skills/biz-init/assets/templates/scripts/startup.py`）**：
+  - 位置：第 104–113 行 `has_tool()`。
+  - 最小修复：对归一化后的 `name == "node"` 要求 `output.strip()` 完整匹配 `r"v([0-9]+\.[0-9]+\.[0-9]+)"`，不匹配立即返回 `False`，匹配后以 `version[1]` 调用 `matches()` 并保持 `not probe.returncode` 判定，不改动其他工具（`python`、`npm`、`java`、`mvn`、`uv` 等）既有探测行为。
 
 ## 验收缺口与跨仓核对
 
 ### 验收证据缺口（单列，未验不记通过）
 
-1. **本仓离线接缝与回归证据（已在第 2 轮全部补齐并独立复验通过）**：
-   - Windows 结合真实模板 `common.ps1` 的 `setup` / `install` / `check` / `dev start` 子进程环境隔离与无 `PATH` 仅设 `JAVA_HOME` 验证通过（`R01`）。
-   - 两套模板仓对齐提交（`app-project-templates` `0f41b97`、`agent-service-template` `b27416f`）下的五种标准组合（含 `React + Agent` 轻量普通登录与芯境登录、追加与定制保留、本地 Git 镜像拉取）共 27 项实测通过、2 项目录夹具按约定跳过（`R02`）。
+1. **本仓离线接缝与回归证据（已在第 2–3 轮全部补齐并独立复验通过）**：
+   - Windows 结合真实模板 `common.ps1` 的 `setup` / `install` / `check` / `dev start` 子进程环境隔离、无 `PATH` 仅设 `JAVA_HOME`，以及根向导 `node --version` 带 `v` 前缀主版本号精确解析（PowerShell 与 Git Bash 双端验证 `v24.18.0` / `v22.5.1` 放行、`v20.22.0` / `v25.0.0` / `unknown 22.5.1` 阻断）均验证通过（`R01`、`R10`）。
+   - 两套模板仓对齐提交下的五种标准组合（含 `React + Agent` 轻量普通登录与芯境登录、追加与定制保留、本地 Git 镜像拉取）跨仓离线装配与 `doctor` 检查通过（`R02`）。
    - Agent PostgreSQL 默认 `.startup/<env>.json` 落盘与忽略规则、`deploy/compose.prepare.yaml` 仅 `prepare` `:rw` 与 `deploy/compose.dev.yaml`（及 `compose.agent-postgres.yaml`）Web 常驻 `:ro`、`compose.xinjing.yaml` 单文件只读挂载静态契约验证通过（`R03`）。
    - 轻量跨版增删文件、`--verified-resolution` 保留定制后 `template-finalize` 及体检失败回滚、Python `src/app/db/startup/*.sql` 与 `objects-*.json` 已发布修订防改写验证通过（`R04`）。
    - 开发容器回环地址隔离、轻量芯境容器 `XJ_FIRST_VISIT` 落盘、Java/Python 私有文件 `XJ_FIRST_VISIT=base_role` 条件激活、`setup test` 独立测试库交互确认及工单 05 Java 首次密码前确认/替换公开建议库地址与账号验证通过（`R05`、`R06`、工单 `05`）。
-2. **平台与模板仓后续组合联验缺口（按平台计划在三仓代码评审后统一执行，未验不记通过）**：
-   - 原生 Linux Bash 环境下的派生项目 `setup.sh`、`check.sh`、`install.sh`、`dev.sh` 实测（当前本仓仅在 Windows PowerShell 与 Git Bash 下测试）。
-   - Docker CLI / Docker Compose 可用环境下的 `deploy/compose.dev.yaml`、覆盖文件（`compose.prepare.yaml`、`compose.xinjing.yaml`、`compose.agent-postgres.yaml`）与 `deploy/compose.yaml` 实际构建、合并后挂载唯一性、容器 UID `10001` 对 `.runtime/targets` 及 `.startup` 的写权限与跨容器持久性、容器内 `approved_routes` 目标确认及受控部署启动器实测（`A4`、`A5`、`A11`）。
-   - 五种标准组合（`React+Java`、`React+Python`、`React+Java+Agent`、`React+Python+Agent`、`React+Agent` 轻量）连接真实 PostgreSQL 空库的首用登录、同版重启、第二位开发者接入、中断恢复、跨版本数据升级，以及三组带助手组合的「无模型提示/禁发」与「接通模型实际对话」验收（`A1`–`A11` 及 `P0-1`–`P0-5` 在线证据）。
-   - 独立 Agent SQLite 持久化与业务后端 Oracle 既有 DBA 路径不受影响的联验（`A10`）。
+2. **平台已完成的阶段性 Windows 真实组合实测证据（局部已验，不折算为全矩阵通过）**：
+   - 平台已验证五种标准组合 `new` 与 `doctor` 通过。
+   - 修复 `1636fb6` 后，平台在 Windows 本机使用应用模板 `f1cea6d`、Agent 模板 `d195f86` 全新生成 `Python + React + Agent` 项目（前端复用同次测试中同包名、同锁文件及同 `.npmrc` 的离线 `npm ci` 依赖），全新运行根 `dev.ps1 start local -Services frontend` 返回 `0`，并通过真实 Chromium 完成登录、助手抽屉开通、无模型提示、草稿保留及禁发验证（覆盖 `A1`、`A10` 与「模型状态」在该组合 Windows 侧的部分实测）。
+3. **剩余平台与模板仓组合联验缺口（未验不记通过）**：
+   - **根向导前端 `npm ci` 初次安装联验**：不复用既有 `node_modules` 时，通过派生项目根向导 `setup.ps1` / `install.ps1`（尤其 Windows PowerShell 5.1 环境）首次从零执行前端 `npm ci` 安装与收据落盘的完整端到端验证。
+   - **原生 Linux 与正式容器镜像/编排联验**：原生 Linux Bash 环境下的派生项目 `setup.sh`、`check.sh`、`install.sh`、`dev.sh` 全流程实测；Docker CLI / Docker Compose 环境下的正式镜像与开发编排（`deploy/compose.dev.yaml`、`compose.prepare.yaml`、`compose.xinjing.yaml`、`compose.agent-postgres.yaml`、`deploy/compose.yaml`）实际构建、合并后挂载唯一性、容器 UID `10001` 对 `.runtime/targets` 及 `.startup` 的写权限与跨容器持久性、容器内 `approved_routes` 目标确认及生产 `validate` / 短时 `auto` 凭据隔离实测（`A4`、`A5`、`A11`、`P0-2`）。
+   - **其余组合及数据库/首管/模型对话/升级全矩阵在线联验**：其余四种标准组合（`React+Java`、`React+Python`、`React+Java+Agent`、`React+Agent` 轻量）及跨系统的真实 PostgreSQL 空库首用登录、同版重启、第二位开发者接入、首管中断恢复、跨版本数据迁移与受管文件升级，三组带助手组合接通真实模型后的对话与权限边界实测，以及独立 Agent SQLite 持久化与业务后端 Oracle 既有 DBA 路径不受影响联验（`A1`–`A11`、`P0-1`–`P0-5` 其余未验项）。
 
 ### 跨仓契约核对结论
 
@@ -115,3 +121,9 @@
 - 仅在 Node 的版本探测中要求完整的 `v主.次.补丁` 数字格式，再将数字部分交给原范围比较逻辑。保留探测退出码和其他工具约束。新增 `test_node_version_uses_major_after_v` 在两种入口实测本机 `node --version` 的 `v24.18.0`，并验证前两项通过、后两项及 `v25.0.0` 阻断。连同 `test_tool_range_and_special_inputs`、`test_java_home_without_path` 共 3 项通过，变更 Python 文件的 Ruff 检查通过。
 - 从本地已提交的应用模板临时派生 Java + React 项目，安装前 `./scripts/check.ps1 local -Services frontend` 返回 1，只提示 `not_installed`。首次 Windows PowerShell 离线安装尝试出现命令无法识别，受控收据检查单独验证。另用 PowerShell 7 在新副本中不继承外层 PSModulePath，以离线缓存运行前端 `./service.ps1 install` 完成真实 `npm ci`，随后根目录 `./scripts/check.ps1 local -Services frontend` 和 Git Bash 的 `bash scripts/check.sh local --services frontend` 均返回 0。临时副本已清理。
 - 此项不在上方第二轮评审基线内。未运行构建、实际服务启动或原生 Linux，待平台复验与 Carbon 第三轮增量复审，工单保持原状态。
+
+### 第 3 轮 · 增量复审（终轮）
+
+- 比较基准与交付版本　保留比较基准 `main`（共同祖先 `66dc8e6cbbc01bc455769cae415fc9dfd57ed88e`），仅增量核对第 2 轮通过提交 `23f98ded91b333bab547bbdc78af2d90082daf9c` 至当前 `HEAD` `1636fb62325142ce0cbf2472058b96acb87407ee` 的 1 个提交（`1636fb6`，共修改 `.scratch/project-startup/review.md`、`skills/biz-init/assets/templates/scripts/startup.py`、`tests/test_startup_scripts.py` 3 个文件，全分支累计 17 个提交），评审前工作区干净。
+- 检查范围与证据　逐行核查 `skills/biz-init/assets/templates/scripts/startup.py:68-115`（`matches`、`has_tool`、`tools_env`）及 `Service.check()` 在 `setup`/`check`/`dev start` 中的调用链，交叉核对全部 6 套组件 `startup.json` 的 `tools` 声明与 `react-frontend-template` `scripts/windows/project.ps1`、`scripts/linux/project.sh` 的 Node 22–24 版本校验规则。确认 `has_tool()` 对归一化后的 `node`（含 `nodejs`）通过 `re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)", output.strip())` 精确提取 `v` 后完整三段数字版本号再进入范围比较，保留探测进程退出码校验、`tools_env()` 白名单隔离（不含 `NODE_OPTIONS` 等外部干扰变量）及 `python`、`npm`、`java`、`mvn`、`uv` 等其他工具探测路径，无新增标准库外依赖与回归风险。在隔离临时 `HOME`/`USERPROFILE` 下独立实测：(1) `git diff --check main...HEAD` 与变更 Python 文件 Ruff 检查（除既有存量 `tests/test_cli.py` `F841` 外全过）；(2) 启动测试套件 `test_startup_scripts`（含 `test_node_version_uses_major_after_v` 在 PowerShell 与 Git Bash 双端对本机 `v24.18.0` 及受控 `v24.18.0`、`v22.5.1`、`v20.22.0`、`v25.0.0`、`unknown 22.5.1` 实测）、`test_python_version`、`test_startup_contract`、`test_startup_cli` 共 31 项全部通过。同步登记平台在 Windows 使用应用 `f1cea6d`、Agent `d195f86` 生成 `Python + React + Agent` 项目（复用同锁离线 `npm ci` 依赖）后 `dev.ps1 start local -Services frontend` 返回 `0` 及真实 Chromium 登录、抽屉开通、无模型提示、草稿保留与禁发通过的证据，以及五组合 `new`、`doctor` 通过结果。
+- 结论与依据　**代码评审通过，验收待完成**（轮次 3 / 3，终轮）。`R10`（工单 04 / `R01` 关联根向导 Node 版本解析误判）已在原范围内完成最小修复并复验通过，历轮阻塞项（`R01`–`R06`、`R10`）全部清零，无新引入回归；结束本仓代码评审，根向导前端 `npm ci` 初次安装、原生 Linux 与正式容器镜像编排及 `A1`–`A11` 其余跨仓在线验收缺口保留单列，待平台补齐。

@@ -1,6 +1,6 @@
 # 项目启动实施自验记录
 
-2026-12-28，feat/project-startup。等待平台独立审核与联验。各工单保留原状态，以下仅记录本仓实测范围。
+2026-12-28，feat/project-startup。前三节保留本仓自验时的证据与缺口。后续平台联验见末节，各工单保留原状态。
 
 ## 环境与复现
 
@@ -36,3 +36,34 @@
 | A11 配置 | 原生优先级、角色隔离、容器专用来源、拒绝回环目标及芯境空插值覆盖 | Docker CLI 不可用，未验真实镜像、证书链、可达性和运行端重新核验 |
 
 P0-1 至 P0-5 分别对应设计中的 A2/A4/A5、A5/A11、A2/A3/A7/A9、A2/A6/A10、A7/A8。数据库和首管证据需由服务入口获得，不能用脚本替身、静态声明或离线体检代替。正式 review 和 doc-sync 由平台协调后续阶段。
+
+## 2026-12-29 平台联验补录
+
+[工单 12](issues/12-verification.md) 对应的 [Carbon high 第三轮评审](review.md) 结论为**代码评审通过，验收待完成**。以下引用平台提供的分批实测结果，初次组合历史见平台仓 `docs/workflows/project-initialization.md` 的「分支联验记录」。Windows 使用 Python 3.13.9 和独立 PostgreSQL 17.12 测试库。
+
+### 原库追加与升级（A7、A8）
+
+初始化器 `23f98de` 在隔离 QA 分支先做 `template-diff` 和 `template-sync --dry-run`，再同步未定制文件，按需合并启动声明与公开配置，保留业务代码和私有值。三组升级均完成 `template-finalize` 和 `doctor`。
+
+| 组合 | 应用模板与框架修订 | Agent 同库追加或升级 |
+| --- | --- | --- |
+| Java + React 追加助手 | `b403be7` → `f1cea6d`，`3` → `4` | 原库默认 `public` 共享函数含 CRLF，`d87b42a` 仍拒绝，`d195f86` 追加成功 |
+| Python + React 追加助手 | `b403be7` → `f1cea6d`，`003` → `004` | `b27416f` 追加成功，升至 `d87b42a` 复验 |
+| React + Agent 轻量 | 三域由 Agent 承载 | `b27416f` → `d87b42a` → `d195f86` |
+
+两个追加组合中，应用与 Agent 的目标标识均与各自库内记录一致。三组原库均可非交互启动，三域修订均为 `ready`，原首管登录有效，助手接口结果同下节，轻量另验成员与台账查询。
+
+### 固定版本新建（A1、A2、A6、A10）
+
+初始化器 `1636fb6`、应用模板 `f1cea6d`、Agent 模板 `d195f86`。Windows 重新生成五组并分别通过 `doctor`。Java + React、Python + React 各含带与不带助手两种，另有 React + Agent 轻量。五组各用一个新空库，两组独立应用后端配套的 Agent 使用默认本地 SQLite，轻量三域使用 PostgreSQL。
+
+- Windows PowerShell 5.1 从根 `setup.ps1 local` 和 `dev.ps1 start local` 按角色选择后端或 Agent。五组均完成首次目标确认、首迁和开通首管，目标文件与库内标识一致，修订均为 `ready`。首次启动及停止后非交互重启均通过 HTTP 验证原首管登录、个人资料和注销失效。
+- 三组助手均验证未登录访问返回 401、登录授权后 `app` 和会话列表返回 200、无模型发送返回 `503 model_not_configured`、注销后原凭据返回 401。轻量另验成员与台账查询。
+- **前端首次安装（R10 关联）** 在无助手的 Python + React 新副本上，干净的 PowerShell 5.1 进程未继承外层 `PSModulePath`，仅使用临时 HOME 的离线 npm 设置。根 `setup.ps1 local -Services frontend` 首次 `npm ci` 新装 471 包并返回 0，`dev.ps1 start local -Services frontend` 就绪后成功停止。
+- **浏览器** 仅固定版 Python + React + Agent 前端复用本次同锁、同包配置的离线依赖，经根 `dev.ps1 start local -Services frontend` 启动，对接上节已升级的 Python 后端与 Agent `d87b42a`。Chromium 登录后打开助手抽屉，缺模型提示可见，按 Enter 保留草稿且未发出发送请求。
+
+### Linux 与容器（A11）
+
+固定版五组公开脚本和声明在 Linux 容器 Python 3.13.18 下用 Bash 隔离验证，缺项时阻断，给出示例值后 `setup.sh local --target compose` 和 `check.sh local --target compose` 均返回 0。另在初始化器修复阶段用无网络测试镜像核对四组 Linux Compose 的实际挂载，UID 10001 下五个服务的 prepare 可写、Web 只读共 10 项通过，模拟公钥只读。
+
+这些结果仅补充对应场景。尚未覆盖五组全量浏览器与跨版路径、原生 Linux 全流程、真实外部芯境和模型、正式镜像与生产迁移凭据隔离等。上表其余缺口继续保留，A1–A11 尚未整体验收。
