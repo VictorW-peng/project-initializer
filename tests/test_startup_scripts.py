@@ -401,3 +401,69 @@ if ($env:FIRST_ADMIN_FILE -or $env:DATABASE_MIGRATION_CREDENTIAL_FILE -or $env:O
         self.generate("none", ["agent"])
         self.assertNotIn(".startup", (deploy / "compose.dev.yaml").read_text("utf8"))
         self.assertIn(".startup:/service/backend/.startup:ro", (deploy / "compose.agent-postgres.yaml").read_text("utf8"))
+
+    def test_java_confirm_public_suggestions_before_password_and_rerun(self):
+        import runpy
+        import sys
+        sources = {"native": ["process", "environment_private", "private", "public"]}
+        self.generate("java-react", inputs={"backend": [
+            setting("DATABASE_URL", kind="url", sensitive=False, sources=sources),
+            setting("DATABASE_USERNAME", kind="string", sensitive=False, sources=sources),
+            setting("DATABASE_PASSWORD"),
+        ]})
+        public = self.backend / ".env.local"
+        private = self.backend / ".env.local.local"
+        write_text(public, "DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/widget_local\nDATABASE_USERNAME=widget_user")
+        original = public.read_bytes()
+        script = self.root / "scripts/startup.py"
+        prompts = []
+        answers = iter(["db.example", "5555", "assigned", "orders_user"])
+
+        def enter(message):
+            prompts.append(message)
+            return next(answers)
+
+        def password(message):
+            self.assertEqual(len(prompts), 4)
+            self.assertNotIn("jdbc:", "".join(prompts))
+            for value in ("127.0.0.1", "15432", "widget_local", "widget_user"):
+                self.assertIn(value, "".join(prompts))
+            return "fixture"
+
+        with patch.object(sys, "path", [str(script.parent), *sys.path]), \
+                patch.object(sys, "argv", [str(script), "setup", "local"]), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input", side_effect=enter), patch("getpass.getpass", side_effect=password) as secret:
+            for attempt in range(2):
+                with self.assertRaises(SystemExit) as exit_code:
+                    runpy.run_path(str(script), run_name="__main__")
+                self.assertEqual(exit_code.exception.code, 0)
+                if not attempt:
+                    saved = private.read_bytes()
+                    self.assertIn(b"DATABASE_URL=jdbc:postgresql://db.example:5555/assigned", saved)
+                    self.assertIn(b"DATABASE_USERNAME=orders_user", saved)
+            self.assertEqual(private.read_bytes(), saved)
+            self.assertEqual(original, public.read_bytes())
+            secret.assert_called_once()
+        private.unlink()
+        write_text(public, "DATABASE_URL=jdbc:postgresql://u:DO_NOT_PRINT@db:15432/name?password=DO_NOT_PRINT\n"
+                           "DATABASE_USERNAME=widget_user")
+        service = self.service("backend")
+        service.resolve()
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input", side_effect=["db.example", "5555", "assigned", ""]) as ask, \
+                patch("getpass.getpass", return_value="fixture"):
+            self.assertTrue(service.collect())
+            self.assertNotIn("DO_NOT_PRINT", str(ask.call_args_list))
+            self.assertNotIn("DATABASE_USERNAME", service.additions)
+            self.assertEqual(service.additions["DATABASE_URL"], "jdbc:postgresql://db.example:5555/assigned")
+
+        write_text(private, "DATABASE_USERNAME=private_user")
+        service = self.service("backend")
+        with patch.dict(os.environ, DATABASE_URL="jdbc:postgresql://provided:5556/explicit"), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input") as ask, patch("getpass.getpass", return_value="fixture"):
+            service.resolve()
+            self.assertTrue(service.collect())
+            ask.assert_not_called()
+            self.assertEqual(set(service.additions), {"DATABASE_PASSWORD"})

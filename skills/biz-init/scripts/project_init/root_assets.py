@@ -194,7 +194,8 @@ def _first_start(components, manifest):
         lines.append(f"应用后端在 `{directory}/.env.local.local` 覆盖 `.env.private` 与公开 `.env.local`。"
                      "由环境提供方分配 PostgreSQL 专库、账号及所管域建表和必要的建 schema 权限。")
         if template == "java-backend":
-            lines.append("填写 DATABASE_URL、DATABASE_USERNAME 与 DATABASE_PASSWORD。TOKEN_SECRET 本机生成一次。"
+            lines.append("首次手输 DATABASE_PASSWORD 前，逐项回车确认或替换公开建议的主机、端口、库名与账号。"
+                         "更改写入私有覆盖，已指定的值保持不变。TOKEN_SECRET 本机生成一次。"
                          "新项目本地默认使用数据库缓存。选 Redis 后需补主机、端口、库号和密码。")
         else:
             lines.append("由向导生成 DATABASE__URL。Oracle 仍走 DBA 变更流程。")

@@ -126,27 +126,31 @@ def invalid(item, value):
     return ""
 
 
-def prompt(label, hidden=False):
+def prompt(label, hidden=False, *, default=None):
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise ValueError("noninteractive: set the indicated process variable or service private file")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
+        if default is not None:
+            label += f" [{default}]"
         value = getpass.getpass(label + ": ") if hidden else input(label + ": ")
+        if value == "" and default is not None:
+            return default
     if not value.strip() or any(c in value for c in "\r\n\0"):
         raise ValueError("invalid input")
     return value
 
 
-def connection(key):
-    host = prompt("PostgreSQL host")
+def connection(key, defaults=(None, None, None)):
+    host = prompt("PostgreSQL host", default=defaults[0])
     if ":" in host:
         host = "[" + str(ipaddress.IPv6Address(host.strip("[]"))) + "]"
     elif not re.fullmatch(r"[A-Za-z0-9._-]+", host):
         raise ValueError("invalid database host")
-    port = prompt("PostgreSQL port")
+    port = prompt("PostgreSQL port", default=defaults[1])
     if invalid({"kind": "port"}, port):
         raise ValueError("invalid database port")
-    database = quote(prompt("database"), safe="")
+    database = quote(prompt("database", default=defaults[2]), safe="")
     target = f"{host}:{port}/{database}"
     if key == "DATABASE_URL":
         return "jdbc:postgresql://" + target
@@ -348,6 +352,24 @@ class Service:
                     and all(conditions[k] in v for k, v in item["when"].items())):
                 self.active[item["key"]] = item
 
+    def confirm_java_suggestions(self):
+        # Only show simple public suggestions. Never echo or carry forward JDBC credentials or options.
+        for key in ("DATABASE_URL", "DATABASE_USERNAME"):
+            if self.origins.get(key) != "public" or key in self.additions or key not in self.active:
+                continue
+            original = self.values[key]
+            if key == "DATABASE_URL":
+                match = re.fullmatch(r"jdbc:postgresql://([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):"
+                                     r"([0-9]{1,5})/([a-zA-Z0-9_-]+)", original)
+                value = connection(key, match.groups()) if match else connection(key)
+            else:
+                user = original if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", original) else None
+                value = prompt("database user", default=user)
+            if value != original:
+                if "environment_private" not in self.active[key]["sources"]["native"] or invalid(self.active[key], value):
+                    raise ValueError(f"{key} invalid or not writable")
+                self.additions[key] = value
+
     def collect(self):
         self.additions = self.paired.copy()
         ok = True
@@ -396,6 +418,8 @@ class Service:
             elif key in ("DATABASE__URL", "POSTGRESQL_DATABASE_URL", "DATABASE_URL"):
                 value = connection(key)
             else:
+                if self.template == "java-backend" and key == "DATABASE_PASSWORD" and self.args.target == "native":
+                    self.confirm_java_suggestions()
                 value = prompt(f"{self.role} {key} ({item['purpose']})", item["sensitive"] or item["kind"] == "secret")
             if invalid(item, value) or (self.args.target == "compose" and not reachable(key, value)):
                 raise ValueError(f"{key} invalid")
