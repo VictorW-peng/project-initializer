@@ -107,32 +107,32 @@ class LoginDeliveryTests(CommandCase):
     def assert_dev_config(self, enabled):
         front = self.root / "services/frontend"
         override = self.root / "deploy/runtime-config.dev.json"
-        self.assertEqual(override.exists(), enabled)
+        self.assertFalse(override.exists())
         for name in ("compose.yaml", "compose.dev.yaml"):
             body = read_text(self.root / "deploy" / name)
             block = re.search(r"(?m)^  frontend:\n((?:    .*\n?)*)", body)[1]
-            self.assertIn("APP_ENV: production", block)
-            self.assertEqual("./runtime-config.dev.json:/app/dist/runtime-config.json:ro" in block,
-                             enabled and name == "compose.dev.yaml")
+            self.assertIn("APP_ENV: local" if name == "compose.dev.yaml" else "APP_ENV: production", block)
+            self.assertNotIn("runtime-config.dev.json", block)
+            self.assertEqual("target: development" in block, name == "compose.dev.yaml")
         if enabled:
             prod = read_json(front / "runtime-config/runtime-config.production.json")
             self.assertEqual(prod["app"]["env"], "production")
             self.assertEqual(prod["permissions"]["localDefaults"], [])
             self.assertIs(prod["auth"]["localLoginEnabled"], False)
-            prod["auth"]["localLoginEnabled"] = True
-            self.assertEqual(read_json(override), prod)
+            local = read_json(front / "runtime-config/runtime-config.local.json")
+            self.assertIs(local["auth"]["localLoginEnabled"], True)
 
     def test_dev_override(self):
         self.new("java-react", False, True)
         self.assert_dev_config(True)
         compose = self.root / "deploy/compose.dev.yaml"
         original = read_text(compose)
-        write_text(compose, original.replace("/app/dist/runtime-config.json:ro", "/app/dist/runtime-config.json:rw"))
+        write_text(compose, original.replace("target: development", "target: runtime"))
         self.assertIn(compose.name, self.cli("doctor", self.root, ok=False))
         write_text(compose, original.replace("APP_ENV: local", "APP_ENV: production"))
         self.assertIn(compose.name, self.cli("doctor", self.root, ok=False))
         write_text(compose, original)
-        file = self.root / "deploy/runtime-config.dev.json"
+        file = self.root / "services/frontend/runtime-config/runtime-config.production.json"
         body = read_json(file)
         body["permissions"]["localDefaults"] = ["*:*:*"]
         write_json(file, body)
@@ -175,39 +175,37 @@ class LoginDeliveryTests(CommandCase):
                         self.assertEqual([key for key, body in blocks.items() if "XJ_" in body], [role] if enabled else [])
                         if enabled:
                             self.assertIn('AUTH_LOGIN_MODE: "xinjing"', blocks[role])
-                            self.assertIn('XJ_ENTRY_ENABLED: "true"', blocks[role])
+                            self.assertIn("XJ_ENTRY_ENABLED:\n", blocks[role])
                             self.assertNotIn("XJ_PUBLIC_KEY_FILE:", blocks[role])
                     for ext in ("sh", "ps1"):
                         text = read_text(self.root / f"scripts/dev.{ext}")
-                        self.assertEqual("XJ_PUBLIC_KEY_FILE" in text, enabled)
+                        self.assertNotIn("XJ_PUBLIC_KEY_FILE", text)
                     self.assertEqual("XJ_PUBLIC_KEY_FILE" in report, enabled)
                     if enabled:
                         self.assertIn("首管", report)
                         self.assertIn("loginMode: 'local'", read_text(front / "tests/e2e/mock-auth-backend.ts"))
                         self.assertIn("login#xj-pending", read_text(front / "tests/e2e/xinjing.spec.ts"))
                         directory = self.root / plan["components"][role]["dir"]
-                        if role == "agent":
-                            # The native example validator requires an opt-in-free example.
-                            self.assertIn("AUTH_LOGIN_MODE=local", read_text(directory / ".env.example"))
-                            continue
+                        self.assertIn("AUTH_LOGIN_MODE=xinjing", read_text(directory / ".env.example"))
                         for env in ("local", "test", "production"):
                             body = read_text(directory / (".env." + env))
                             for key in ("AUTH_LOGIN_MODE=xinjing", "XJ_ENTRY_ENABLED=true", "XJ_FIRST_VISIT=pending"):
                                 self.assertIn(key, body.splitlines())
+            self.assertEqual(len(locks), 2)
             self.assertEqual(locks[0], locks[1])
 
     def test_damage(self):
         self.new("java-react", True, True)
         front = self.root / "services/frontend"
         for name, old, new in (
-            ("vite.config.ts", "paths.base, apiProxyTarget)", "paths.base, agentProxyTarget)"),
+            ("vite.config.ts", "paths.base, apiProxyTarget, values.PROJECT_ID)", "paths.base, agentProxyTarget, values.PROJECT_ID)"),
             ("deploy/nginx/site.conf.template", "${API_PROXY_TARGET}/api/xinjing", "${AGENT_PROXY_TARGET}/api/xinjing"),
             ("runtime-config/runtime-config.test.json", '"loginMode": "xinjing"', '"loginMode": "local"'),
             ("public/runtime-config.json", '"loginMode":', '"XJ_KID": "SENTINEL", "loginMode":'),
             ("runtime-config/runtime-config.production.json", '"localLoginEnabled": false', '"localLoginEnabled": true'),
-            (".env.test", "API_PROXY_TARGET=", "XJ_LOCAL_MEMBER_IDS=SENTINEL\nAPI_PROXY_TARGET="),
-            ("../agent/.env.example", "AUTH_LOGIN_MODE=local", "AUTH_LOGIN_MODE=xinjing"),
-            ("../backend/.env.production", "XJ_FIRST_VISIT=pending", "XJ_FIRST_VISIT=invalid"),
+            (".env.example", "API_PROXY_TARGET=",  "XJ_LOCAL_MEMBER_IDS=SENTINEL\nAPI_PROXY_TARGET="),
+            ("../agent/.env.example", "AGENT_AUTH_MODE=required", "AGENT_AUTH_MODE=development"),
+            ("../backend/.env.example", "XJ_FIRST_VISIT=pending", "XJ_FIRST_VISIT=invalid"),
             ("../../deploy/compose.yaml", 'AUTH_LOGIN_MODE: "xinjing"', 'AUTH_LOGIN_MODE: "local"'),
         ):
             path = front / name

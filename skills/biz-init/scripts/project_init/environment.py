@@ -123,6 +123,8 @@ def configure(data, plan, role):
                     item["defaults"][env] = value
             if item["key"] == "XJ_ENTRY_ENABLED":
                 item["defaults"][env] = str(values["login_mode"] == "xinjing").lower()
+            if item["key"] == "XJ_FIRST_VISIT" and values["login_mode"] == "xinjing":
+                item["defaults"].setdefault(env, "pending")
     return data
 
 

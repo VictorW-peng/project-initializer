@@ -20,12 +20,7 @@ def owner(manifest):
 def compose(manifest, role, *, root=False):
     if owner(manifest) != role:
         return ""
-    if root and "startup" in manifest:
-        return '      AUTH_LOGIN_MODE: "xinjing"\n      XJ_ENTRY_ENABLED: "true"\n'
-    settings = {"AUTH_LOGIN_MODE": "xinjing"}
-    for key in KEYS[1:]:
-        settings[key] = "${" + key + ":-" + DEFAULTS.get(key, "") + "}"
-    return "".join(f'      {key}: "{value}"\n' for key, value in settings.items())
+    return '      AUTH_LOGIN_MODE: "xinjing"\n      XJ_ENTRY_ENABLED:\n      XJ_FIRST_VISIT:\n'
 
 
 def notes(manifest):
@@ -120,7 +115,8 @@ def _check_server(server, template):
     else:
         if template == "agent":
             base = "app/business/light/"
-            _require(server, "app/framework/config/environment.py", *KEYS)
+            _require(server, "startup.json", *(f'"{key}"' for key in KEYS))
+            _require(server, "app/framework/config/environment.py", "def inputs(", "item[\"defaults\"]")
             _require(server, base + "settings.py", *KEYS)
             _require(server, base + "api.py", "    if settings.xinjing is not None:\n"
                      "        router.include_router(build_xinjing_router(settings))")
@@ -177,7 +173,7 @@ def _check_front(front):
         raise ValueError("openapi/xinjing.json 与网页管理接口不一致")
     _require(front, "vite.config.ts", "base + 'api/xinjing/entry'", "path: '/api/xinjing/entry' + query",
              "forwardEntry(request, response, base, target, config.auth.loginMode === 'xinjing')",
-             "runtimeConfigPlugin(environment, paths.base, apiProxyTarget)")
+             "runtimeConfigPlugin(environment, paths.base, apiProxyTarget, values.PROJECT_ID)")
     _require(front, "deploy/nginx/start.sh", "XJ_GATE='return 404;'", '.auth.loginMode == "xinjing"')
     name = "deploy/nginx/site.conf.template"
     anchor = "location = ${BASE}api/xinjing/entry {"

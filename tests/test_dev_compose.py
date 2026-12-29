@@ -7,13 +7,13 @@ from unittest.mock import patch
 from project_init import assembly, doctor
 from project_init.common import read_json, read_text, write_text
 from project_init.plan import project_plan
-from project_init.root_assets import render
+from test_assets import render
 from test_cli import CommandCase
 
 
 BACKENDS = (
-    ("java", 15011, "APP_ENV", "SERVER_ADDRESS", "SERVER_PORT", "/api/actuator/health/readiness"),
-    ("python", 15012, "APP__ENV", "SERVER__HOST", "SERVER__PORT", "/health/readiness"),
+    ("java", 15011, "APP_ENV", "SERVER_HOST", "SERVER_PORT", "/api/actuator/health/readiness"),
+    ("python", 15012, "APP_ENV", "SERVER_HOST", "SERVER_PORT", "/health/readiness"),
 )
 
 
@@ -36,16 +36,16 @@ class DevelopmentComposeTests(CommandCase):
                     context = ".." if flat else "../services/backend"
                     backend = service(dev, "backend")
                     self.assertIn(f"build:\n      context: {context}\n      target: development\n", backend)
-                    self.assertIn(f"env_file:\n      - path: {context}/.env.local\n"
-                                  f"      - path: {context}/.env.local.local\n        required: false\n", backend)
+                    self.assertIn(f"{context}/.env.local:/run/config/local.env:ro", backend)
+                    self.assertIn("APP_ENV_FILE: /run/config/local.env", backend)
                     for expected in (f"{env}: local", f'{host}: "0.0.0.0"', f'{key}: "{port}"',
                                      f'"127.0.0.1:{port + 200}:{port}"'):
                         self.assertIn(expected, backend)
-                    self.assertNotRegex(backend, r"DATABASE_|TOKEN_SECRET|REDIS_PASSWORD|command:|entrypoint:")
+                    self.assertNotRegex(backend, r"env_file:|command:|entrypoint:")
                     self.assertNotIn(".env.local", prod)
                     self.assertNotIn("build:", prod)
                     self.assertIn(f"{env}: production", prod)
-                    self.assertIn("${BACKEND_IMAGE}", prod)
+                    self.assertIn("${BACKEND_IMAGE:?Set service image}", prod)
 
     def test_agent_runtime_and_login_owner(self):
         for base in ("java-react", "python-react", "react-frontend"):
@@ -58,26 +58,24 @@ class DevelopmentComposeTests(CommandCase):
                 agent = service(dev, "agent")
                 front = service(dev, "frontend")
                 light = base == "react-frontend"
-                prefix = "/api/agent" if light else "/api"
-                for value in ("target: backend", "path: ../services/agent/.env.local", "APP_ENV: local",
-                              'SERVER_PORT: "8000"', 'SERVER_HOST: "0.0.0.0"', '"127.0.0.1:15800:8000"',
-                              f'AGENT_API_PREFIX: "{prefix}"', f'AGENT_LIGHT_ENABLED: "{str(light).lower()}"',
-                              f"http://127.0.0.1:8000{prefix}/health", 'AGENT_AUTH_MODE: "required"'):
+                for value in ("target: backend", "../services/agent/.env.local:/run/config/local.env:ro",
+                              "APP_ENV: local", 'SERVER_PORT: "8000"', 'SERVER_HOST: "0.0.0.0"',
+                              '"127.0.0.1:15800:8000"', 'AGENT_CONTAINER: "1"'):
                     self.assertIn(value, agent)
                 self.assertIn('AUTH_LOGIN_MODE: "xinjing"', agent if light else service(dev, "backend"))
                 self.assertEqual(dev.count("AUTH_LOGIN_MODE:"), 1)
                 self.assertIn('AGENT_PROXY_TARGET: "http://agent:8000"', front)
                 self.assertIn('PUBLIC_PATH: "/tools/"', front)
-                self.assertIn("APP_ENV: production", front)
+                self.assertIn("APP_ENV: local", front)
                 self.assertIn('"127.0.0.1:15210:15010"', front)
                 self.assertNotIn("env_file:", front)
                 if light:
                     self.assertIn('API_PROXY_TARGET: "http://agent:8000"', front)
                     self.assertNotIn("AGENT_BRIDGE_BASE_URL", dev)
                 else:
-                    self.assertIn("${AGENT_BRIDGE_BASE_URL:?", agent)
-                    self.assertIn('AGENT_BRIDGE_COOKIE_NAME: "app_session_demo-backend_local"', agent)
-                    self.assertEqual(dev.count("${AGENT_BRIDGE_TOKEN:?"), 2)
+                    self.assertIn("AGENT_BRIDGE_BASE_URL:\n", agent)
+                    self.assertNotIn("AGENT_BRIDGE_BASE_URL:?", agent)
+                    self.assertEqual(dev.count("AGENT_BRIDGE_TOKEN:\n"), 2)
 
     def test_development_preflight_without_upstream(self):
         plan = project_plan(self.root, "Demo", "java-react")
@@ -94,7 +92,7 @@ class DevelopmentComposeTests(CommandCase):
         write_text(dst / "Dockerfile", "# FROM base AS development\nFROM base AS runtime\n")
         self.assertIn("开发 Compose 不可用", "".join(inspect().warnings))
         write_text(dst / "Dockerfile", f"FROM base AS development\nCOPY {entry} ./container.sh\n")
-        write_text(dst / ".dockerignore", "**\n")
+        write_text(dst / ".dockerignore", "*\n")
         self.assertIn(".dockerignore", "".join(inspect().errors))
         write_text(dst / ".dockerignore", f"**\n!{entry}\n")
         self.assertIn(entry, "".join(inspect().errors))
@@ -107,11 +105,15 @@ class DevelopmentComposeTests(CommandCase):
                 self.assertIn(entry, "".join(inspect().errors))
         write_text(dst / "Dockerfile", f"FROM base AS development\n  copy {entry} /app/container.sh\n")
         self.assertEqual(inspect(), doctor.Report())
+        from project_init import startup
         compose = self.root / "deploy/compose.dev.yaml"
         original = read_text(compose)
-        for before, after in (("target: development", "target: runtime"), (".env.local.local", ".env.local")):
+        for before, after in (("target: development", "target: runtime"), (".env.local:", ".env.production:")):
             write_text(compose, original.replace(before, after))
-            self.assertIn("compose.dev.yaml", "".join(inspect().errors))
+            report = doctor.Report()
+            with self.assertRaises(ValueError):  # No upstream declarations in this fixture.
+                startup.inspect(self.root, plan, report)
+            self.assertIn("compose.dev.yaml", "".join(report.errors))
 
     @unittest.skipUnless(os.getenv("PROJECT_INIT_DEVELOPMENT_SOURCES"), "需要公开开发阶段来源")
     def test_development_entry_required_at_creation_and_doctor(self):
@@ -170,12 +172,12 @@ class DevelopmentComposeTests(CommandCase):
                             self.assertTrue(list(folder.glob(source)), (role, source))
                 self.assertIn("!deploy/development/container.sh", read_text(backend / ".dockerignore"))
                 front = read_text(root / "services/frontend/Dockerfile")
-                self.assertIn("$(cat dist/PUBLIC_PATH)runtime-config.json", front)
-                config = read_json(root / "deploy/runtime-config.dev.json")
-                self.assertEqual(config["app"]["env"], "production")
-                self.assertEqual(config["permissions"]["localDefaults"], [])
+                self.assertIn("$(cat dist/PUBLIC_PATH)", front)
+                self.assertFalse((root / "deploy/runtime-config.dev.json").exists())
+                config = read_json(root / "services/frontend/runtime-config/runtime-config.local.json")
+                self.assertEqual(config["app"]["env"], "local")
                 self.assertTrue(config["auth"]["localLoginEnabled"])
-                key = "DATABASE_PASSWORD" if lang == "java" else "DATABASE__URL"
+                key = "DATABASE_PASSWORD"
                 write_text(backend / ".env.local.local", f"{key}=fixture-only\n")
                 report = self.cli("doctor", root)
                 self.assertNotIn("fixture-only", report)
