@@ -7,7 +7,8 @@ import xml.etree.ElementTree as ET
 
 from project_init.common import ENVIRONMENTS, read_json, read_text
 from project_init.exporters.manifest_exporter import export_component
-from project_init.plan import project_plan
+from project_init.plan import project_plan, startup_plan
+from project_init import startup
 from project_init.source import snapshot
 from template_sources import require_repo
 
@@ -22,12 +23,19 @@ class BaseExportTests(unittest.TestCase):
             root, "示例 <A&B>", base, project_id="demo-app", version="2.1.3",
             frontend=frontend, backend=backend, **options,
         )
+        plan["startup"] = startup_plan(plan)
         snapshot(require_repo("app"), "HEAD", self.source,
                  sorted({p["template"] + "-template" for p in plan["components"].values()}))
         for role in ("frontend", "backend", "algorithm"):
             if role in plan["components"]:
                 plan["components"][role]["source_commit"] = "a" * 40
                 export_component(root, self.source, plan, role)
+                part = plan["components"][role]
+                folder = root / part["dir"]
+                spec = startup.load(folder, part["template"], startup.schema())
+                startup.apply_identity(folder, plan, role, spec, write=True)
+                for env in ENVIRONMENTS:
+                    self.assertFalse((folder / f".env.{env}").exists())
         return root
 
     def test_python_web_swaps_ports_and_keeps_the_dependency_graph(self):
@@ -64,14 +72,13 @@ class BaseExportTests(unittest.TestCase):
         self.assertNotIn("template-initialization.md", read_text(back / "AGENTS.md"))
         self.assertNotIn("template-initialization.md", read_text(back / "docs/README.md"))
         self.assertNotIn("template-initialization.md", read_text(back / "docs/docs/README.md"))
-        for environment in ENVIRONMENTS:
-            settings = read_text(front / f".env.{environment}").splitlines()
-            self.assertIn("PUBLIC_PATH=/tools/", settings)
-            self.assertIn("FRONTEND_PORT=15210", settings)
-            self.assertIn("API_PROXY_TARGET=http://127.0.0.1:15212", settings)
-            backend_env = read_text(back / f".env.{environment}").splitlines()
-            self.assertIn("SERVER__PORT=15212", backend_env)
-            self.assertIn("OBSERVABILITY__METRICS_NAMESPACE=demo_app", backend_env)
+        settings = read_text(front / ".env.example").splitlines()
+        self.assertIn("PUBLIC_PATH=/tools/", settings)
+        self.assertIn("SERVER_PORT=15210", settings)
+        self.assertIn("API_PROXY_TARGET=http://127.0.0.1:15212", settings)
+        backend_env = read_text(back / ".env.example").splitlines()
+        self.assertIn("SERVER_PORT=15212", backend_env)
+        self.assertIn("OBSERVABILITY_METRICS_NAMESPACE=demo_app", backend_env)
 
     def test_python_backend_and_algorithm_have_distinct_artifacts(self):
         root = self.export("python-service", capabilities=["algorithm"])
@@ -85,8 +92,8 @@ class BaseExportTests(unittest.TestCase):
             packages = [p for p in lock["package"] if p["source"] == {"virtual": "."}]
             self.assertEqual([(p["name"], p["version"]) for p in packages], [(name, "2.1.3")])
             self.assertIn(f"{name}.tar.gz", read_text(service / "scripts/package.py"))
-            self.assertIn(f'title="{name}"', read_text(service / "src/service_app/application.py"))
-            self.assertIn(f"SERVICE_PORT={port}", read_text(service / ".env.local"))
+            self.assertIn("title=settings.app_name", read_text(service / "src/service_app/application.py"))
+            self.assertIn(f"SERVER_PORT={port}", read_text(service / ".env.example"))
             self.assertEqual(read_json(service / "application.json")["name"], name)
             self.assertTrue((service / "tests/test_packaging.py").is_file())
 
@@ -101,11 +108,11 @@ class BaseExportTests(unittest.TestCase):
         with self.subTest("docker"):
             self.assertEqual(read_text(dst / "Dockerfile"), read_text(src / "Dockerfile"))
         compose = read_text(dst / "compose.yaml")
-        self.assertIn('SERVER__PORT: "15012"', compose)
         self.assertIn("127.0.0.1:15212:15012", compose)
-        self.assertEqual(sum(line.strip().startswith("AUTH__WEB_ORIGINS:") for line in compose.splitlines()), 1)
-        self.assertIn("AUTH__WEB_ORIGINS=http://127.0.0.1,http://localhost",
-                      read_text(dst / ".env.local").splitlines())
+        self.assertEqual(compose, read_text(src / "compose.yaml").replace(
+            "127.0.0.1:15012:15012", "127.0.0.1:15212:15012"))
+        self.assertIn("AUTH_WEB_ORIGINS=http://127.0.0.1,http://localhost",
+                      read_text(dst / ".env.example").splitlines())
         self.assertIn('"service_name": "demo-app-backend"', read_text(dst / "scripts/export_openapi.py"))
 
     def test_java_web_keeps_reactor_parents_and_rewrites_dockerfile(self):
@@ -120,6 +127,7 @@ class BaseExportTests(unittest.TestCase):
         self.assertIn("app-server/target/demo-app-backend.jar", read_text(dest / "scripts/linux/toolchain.sh"))
         self.assertIn("demo-app-backend.jar", read_text(dest / "scripts/linux/project.sh"))
         self.assertIn("demo-app-backend.jar", read_text(dest / "scripts/windows/project.ps1"))
+        self.assertIn("${APP_NAME:demo-app-backend}", read_text(dest / "app-server/src/main/resources/application.yml"))
         parent = ET.parse(dest / "pom.xml").findtext("{*}artifactId")
         self.assertEqual(parent, "demo-app-backend-parent")
         for module in dest.glob("app-*/pom.xml"):
@@ -128,10 +136,9 @@ class BaseExportTests(unittest.TestCase):
         self.assertEqual(server.findtext("{*}artifactId"), "demo-app-backend")
         self.assertEqual(server.findtext("{*}build/{*}finalName"), "demo-app-backend")
         self.assertEqual(read_json(dest / "application.json")["template_dir"], "java-backend-template")
-        for environment in ENVIRONMENTS:
-            lines = read_text(dest / f".env.{environment}").splitlines()
-            self.assertIn("PYTHON_SERVICE_ENABLED=false", lines)
-            self.assertIn("SERVER_PORT=15211", lines)
+        lines = read_text(dest / ".env.example").splitlines()
+        self.assertIn("PYTHON_SERVICE_ENABLED=false", lines)
+        self.assertIn("SERVER_PORT=15211", lines)
 
     def test_web_container_ports_are_independent_of_host_ports(self):
         for front, back in ((15010, 15011), (15210, 15211), (15011, 15010)):
@@ -156,7 +163,7 @@ class BaseExportTests(unittest.TestCase):
         self.check_service_docs(root, "demo-app-backend", "服务用途", flat=True)
         for file in ("Dockerfile", "scripts/linux/project.sh", "scripts/windows/project.ps1"):
             self.assertIn("target/demo-app-backend.jar", read_text(root / file))
-        self.assertIn("SERVICE_PORT=15013", read_text(root / ".env.local"))
+        self.assertIn("SERVER_PORT=15013", read_text(root / ".env.example"))
         self.assertEqual(read_json(root / "application.json")["project_dir"], ".")
         self.assertTrue((root / "tests").is_dir())
 

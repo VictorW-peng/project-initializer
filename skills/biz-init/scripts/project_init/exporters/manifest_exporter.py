@@ -161,7 +161,7 @@ def _export_java_backend(root: Path, dest: Path, spec: dict, manifest: dict) -> 
     app_yml = dest / "app-server/src/main/resources/application.yml"
     _edit(app_yml, {
         "name: Java Backend Template": f"name: {name}",
-        "name: java-backend-template": f"name: {name}",
+        "APP_NAME:java-backend-template": f"APP_NAME:{name}",
         "REDIS_KEY_PREFIX:java-backend-template:": f"REDIS_KEY_PREFIX:{name}:",
     })
     _sub(app_yml, r"(?m)^  version: [^\r\n]+", f"  version: {version}")

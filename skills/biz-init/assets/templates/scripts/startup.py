@@ -27,7 +27,7 @@ WINDOWS = os.name == "nt"
 TOOLS = {"OS", "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "PROGRAMFILES",
          "PROGRAMFILES(X86)", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
          "HOME", "USER", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LANG", "LC_ALL", "TERM",
-         "JAVA_HOME", "M2_HOME", "MAVEN_HOME", "UV_BIN", "UV_CACHE_DIR", "SERVICE_VENV", "PSMODULEPATH"}
+         "JAVA_HOME", "M2_HOME", "MAVEN_HOME", "UV_BIN", "UV_CACHE_DIR", "UV_OFFLINE", "NPM_CONFIG_OFFLINE", "SERVICE_VENV", "PSMODULEPATH"}
 
 
 class ProtocolError(ValueError):
@@ -189,6 +189,9 @@ def invoke(rec, action, interactive=False):
         command.remove("-NonInteractive")
     command.extend((str(script), action))
     env = tools_env()
+    if rec.data["template"].startswith("java-") and os.environ.get("MAVEN_ARGS") in {"-o", "--offline"}:
+        # The native script uses its project settings only when MAVEN_ARGS is unset.
+        env["MAVEN_ARGS"] = "--offline --settings .mvn/maven-settings.xml"
     if action == "prepare" and not interactive:
         command.extend((rec.env, "-json" if WINDOWS else "--json"))
     if action in ("start", "prepare"):
@@ -198,7 +201,8 @@ def invoke(rec, action, interactive=False):
         env.update({k: rec.process[k] for k in rec.items if k in rec.process})
         if rec.external is not None:
             env["APP_ENV_FILE"] = str(rec.external)
-        if action == "prepare" and "FIRST_ADMIN_FILE" in os.environ:
+        if (action == "prepare" and "FIRST_ADMIN_FILE" in os.environ
+                and PLAN["wiring"].get("application", {}).get("session_owner") == rec.role):
             env["FIRST_ADMIN_FILE"] = os.environ["FIRST_ADMIN_FILE"]
     elif action == "install" and rec.data["template"] == "python-service":
         command.append("http")
