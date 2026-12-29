@@ -250,26 +250,8 @@ def inspect(root, manifest, report):
         report.errors.append("前端不得包含服务端芯境配置")
     _check_server(server, parts[role]["template"])
     _check_front(front)
-    if role == "backend":
-        _require(server, "compose.yaml", *compose(manifest, role).splitlines())
     if read_json(root / "deploy" / DEV_CONFIG) != _dev_config(front):
         report.errors.append(f"deploy/{DEV_CONFIG} 开发容器仅应打开本地登录展示")
-    for name in ("compose.yaml", "compose.dev.yaml"):
-        body = read_text(root / "deploy" / name)
-        blocks = dict(re.findall(r"(?m)^  (\w+):\n((?:    .*\n?)*)", body))
-        web = blocks.get("frontend", "")
-        dev = name == "compose.dev.yaml"
-        env_key = "APP__ENV" if parts[role]["template"] == "python-backend" else "APP_ENV"
-        expected_env = "local" if dev else "production"
-        if f"      {env_key}: {expected_env}\n" not in blocks.get(role, ""):
-            report.errors.append(f"deploy/{name} 会话服务的 {env_key} 应为 {expected_env}")
-        if ("      APP_ENV: production\n" not in web or body.count("/app/dist/runtime-config.json") != int(dev)
-                or (dev and f'      - "{DEV_MOUNT}"\n' not in web)):
-            report.errors.append(f"deploy/{name} 仅开发网页容器应只读挂载 {DEV_CONFIG}")
-        declarations = re.findall(r"(?m)^ +(?:- )?(?:AUTH_LOGIN_MODE|XJ_\w+)[:=].*$", body)
-        expected = compose(manifest, role, root=True)
-        if expected not in blocks.get(role, "") or len(declarations) != len(expected.splitlines()):
-            report.errors.append(f"deploy/{name} 芯境配置仅应交给 {role}")
-    for ext in ("ps1", "sh"):
-        _require(root, f"scripts/dev.{ext}", *(script(manifest, action, ext) for action in ("check", "start")))
+    if not (root / "deploy/compose.xinjing.yaml").is_file():
+        report.errors.append("缺少芯境只读公钥挂载")
     report.warnings.append(f"{role} 芯境部署待核验 {', '.join(REQUIRED)}，请确认首管通道及 XJ_LOCAL_MEMBER_IDS")

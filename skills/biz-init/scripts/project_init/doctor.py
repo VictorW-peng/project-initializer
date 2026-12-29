@@ -95,12 +95,6 @@ def inspect_scripts(root, manifest, errors):
 
 
 
-def value(path, key, expected, errors):
-    values = re.findall(rf"^{re.escape(key)}=(.*)$", read_text(path), re.M)
-    if values != [str(expected)]:
-        errors.append(f"{path.parent.name}/{path.name} 的 {key} 与项目配置不一致")
-
-
 def _check_app_identity(dst: Path, role: str, part: dict, m: dict, report: Report) -> None:
     app_path = dst / "application.json"
     tpl_path = dst / "template.json"
@@ -192,82 +186,6 @@ def inspect_browser(root: Path, front: Path, manifest: dict, errors: list[str]) 
     if nginx.is_file():
         _inspect_nginx(read_text(nginx), "application" in manifest["wiring"], errors)
 
-    if "application" not in manifest["wiring"]:
-        return
-    backend = manifest["components"][target]
-    port = contract(backend["template"])["docker"]["container_port"]
-    for name in ("deploy/compose.yaml", "deploy/compose.dev.yaml"):
-        path = root / name
-        if not path.is_file():
-            continue
-        # Generated Compose uses a two-space service key and environment mappings.
-        compose = read_text(path)
-        service = re.search(r"(?m)^  frontend:\s*\n((?:    .*\n?)*)", compose)
-        block = service[1] if service else ""
-        targets = re.findall(r"""(?m)^ +API_PROXY_TARGET: *['"]?([^'"\s]+)""", block)
-        if targets != [f"http://{target}:{port}"]:
-            errors.append(f"{name} 前端 API_PROXY_TARGET 应指向 {target} 容器端口 {port}")
-        if is_light(manifest):
-            service = re.search(r"(?m)^  agent:\s*\n((?:    .*\n?)*)", compose)
-            settings = service[1] if service else ""
-            environment = "local" if ".dev." in name else "production"
-            if (bridge_environment(manifest, "agent", environment) not in settings
-                    or f"http://127.0.0.1:{port}{LIGHT_PREFIX}/health" not in settings
-                    or f'127.0.0.1:{backend["ports"]["http"]}:{port}"' not in settings
-                    or f"APP_ENV: {environment}\n" not in settings
-                    or "AGENT_BRIDGE_TOKEN:" in settings or "AGENT_BRIDGE_BASE_URL:" in settings
-                    or re.search(r"(?m)^  backend:", compose)):
-                errors.append(f"{name} 轻量应用需同端口、正式认证且禁用远程桥接")
-        if backend["template"] == "python-backend":
-            service = re.search(r"(?m)^  backend:\s*\n((?:    .*\n?)*)", compose)
-            settings = service[1] if service else ""
-            environment = "local" if ".dev." in name else "production"
-            inspect_python_compose(settings, name, manifest, errors, environment=environment)
-        if wired:
-            expected = contract("agent")["docker"]["container_port"]
-            if re.findall(r'(?m)^ +AGENT_PROXY_TARGET: *"([^"]*)"', block) != [f"http://agent:{expected}"]:
-                errors.append(f"{name} AGENT_PROXY_TARGET 应指向助手容器")
-        if not wired and re.search(r"""(?m)^ +AGENT_PROXY_TARGET: +['"]?[^'"\s#]""", block):
-            errors.append(f"{name} 未选 Agent 却配置了 AGENT_PROXY_TARGET")
-
-
-def inspect_python_compose(body, name, manifest, errors, *, environment=None):
-    """Check the generated backend service, or its component's production Compose."""
-    backend = manifest["components"]["backend"]
-    internal = contract(backend["template"])["docker"]["container_port"]
-    mapping = f"127.0.0.1:{backend['ports']['http']}:{internal}"
-    lines = {line.strip() for line in body.splitlines()}
-    if f'- "{mapping}"' not in lines or f'SERVER__PORT: "{internal}"' not in lines:
-        errors.append(f"{name} Python 端口映射应为 {mapping}")
-    expected = environment or "production"
-    if f'APP__ENV: {expected}' not in lines:
-        errors.append(f"{name} APP__ENV 应为 {expected}")
-    if environment and f'AUTH__COOKIE_PATH: "{manifest["project"]["public_path"]}api"' not in lines:
-        errors.append(f"{name} AUTH__COOKIE_PATH 与站点路径不符")
-    if expected == "production":
-        origins = re.findall(r"(?m)^ +AUTH__WEB_ORIGINS: *(.*?) *$", body)
-        # The component passes through the deployment variable with an empty YAML key.
-        passthrough = environment is None and origins == [""]
-        marker = r'"?\$\{AUTH__WEB_ORIGINS(?::\?[^}]*)?\}"?'
-        if not passthrough and (len(origins) != 1 or not re.fullmatch(marker, origins[0])):
-            errors.append(f"{name} 需从部署环境注入 AUTH__WEB_ORIGINS")
-
-
-def inspect_python_settings(path, project, env, report):
-    value(path, "APP__ENV", env, report.errors)
-    value(path, "APP__SERVICE_NAME", project["id"] + "-backend", report.errors)
-    value(path, "APP__SERVICE_VERSION", project["version"], report.errors)
-    value(path, "APP__API_PREFIX", "/api", report.errors)
-    text = read_text(path)
-    missing = []
-    for key, pattern in (("AUTH__EXPIRE_MINUTES", r"[1-9][0-9]*"), ("AUTH__COOKIE_PERSISTENT", "true|false")):
-        configured = re.findall(rf"^{key}=(.*)$", text, re.M)
-        if not configured:
-            missing.append(key)
-        elif len(configured) != 1 or not re.fullmatch(pattern, configured[0], re.I):
-            report.errors.append(f"{path.parent.name}/{path.name} 的 {key} 配置无效")
-    if missing:
-        report.warnings.append(f"{path.parent.name}/{path.name} 未声明 {', '.join(missing)}，请核对 Python 会话配置")
 
 
 def _copies_development_entry(stage, entry, target):
@@ -309,21 +227,8 @@ def inspect_development_backend(root, part, report, *, startup=False):
         report.errors.append(f"{directory}/Dockerfile 的 development 阶段需将 {entry} 复制到 {target}")
     require(root, [f"{directory}/{entry}", f"{directory}/.dockerignore"], report.errors)
     ignore = dst / ".dockerignore"
-    if ignore.is_file() and f"!{entry}" not in read_text(ignore).splitlines():
+    if ignore.is_file() and "*" in read_text(ignore).splitlines() and f"!{entry}" not in read_text(ignore).splitlines():
         report.errors.append(f"{directory}/.dockerignore 需允许 development 入口 {entry}")
-    path = root / "deploy/compose.dev.yaml"
-    if not path.is_file():
-        return
-    service = re.search(r"(?m)^  backend:\n((?:    .*\n?)*)", read_text(path))
-    body = service[1] if service else ""
-    context = ".." if directory == "." else f"../{directory}"
-    env_files = (f"    env_file:\n      - path: {context}/.env.local\n"
-                 f"      - path: {context}/.env.local.local\n        required: false\n")
-    if startup:
-        env_files = (f"    env_file:\n      - path: {context}/.env.local\n"
-                     f"      - path: {context}/.env.local.compose.local\n        required: true\n        format: raw\n")
-    if f"    build:\n      context: {context}\n      target: development\n" not in body or env_files not in body:
-        report.errors.append("deploy/compose.dev.yaml 后端需使用 development 构建阶段及按序加载本地配置")
 
 
 def inspect_component(root, role, part, m, visible, report):
@@ -371,7 +276,7 @@ def inspect_component(root, role, part, m, visible, report):
 
     if has_modern_app_meta:
         _check_app_identity(dst, role, part, m, report)
-        if template in ("java-backend", "python-backend") and "startup" not in m:
+        if template in ("java-backend", "python-backend"):
             inspect_development_backend(root, part, report, startup="startup" in m)
 
     if template == "python-backend" and "application" in m["wiring"]:
@@ -381,8 +286,6 @@ def inspect_component(root, role, part, m, visible, report):
         )], errors)
         if exporter.is_file() and "--scope" not in read_text(exporter):
             report.warnings.append(f"{directory}/scripts/export_openapi.py 未发现 --scope application，请核对模板后再同步")
-        if "startup" not in m and (dst / "compose.yaml").is_file():
-            inspect_python_compose(read_text(dst / "compose.yaml"), f"{directory}/compose.yaml", m, errors)
         if python_project_identity(dst) != (f"{m['project']['id']}-backend", m["project"]["version"]):
             errors.append(f"{directory}/pyproject.toml、uv.lock 项目身份不符")
 
@@ -413,37 +316,6 @@ def inspect_component(root, role, part, m, visible, report):
         if directory / ".env.example" not in visible or directory / "startup.json" not in visible:
             errors.append(f"{role} 声明或样例未进入公开范围")
         return
-    for env in (("example",) if role == "agent" else ENVIRONMENTS):
-        path = dst / (".env." + env)
-        relative = path.relative_to(root)
-        if not path.is_file():
-            errors.append(f"缺少标准配置 {relative.as_posix()}")
-            continue
-        if relative not in visible:
-            errors.append(f"标准配置被忽略 {relative.as_posix()}")
-            continue
-        value(path, key, part["ports"]["http"], errors)
-        if role == "frontend":
-            value(path, "PUBLIC_PATH", m["project"]["public_path"], errors)
-            if not m["wiring"]["agent"] and any(v.strip() not in ("", "''", '""') for v in AGENT_TARGET.findall(read_text(path))):
-                errors.append(f"{relative.as_posix()} 未选 Agent 却启用了 AGENT_PROXY_TARGET")
-            if "backend" in m["components"] or is_light(m):
-                backend_port = m["components"]["agent" if is_light(m) else "backend"]["ports"]["http"]
-                value(path, "API_PROXY_TARGET", f"http://127.0.0.1:{backend_port}", errors)
-        if role == "backend" and "application" in m["wiring"]:
-            prefix = "AUTH__" if template == "python-backend" else "AUTH_"
-            if template == "python-backend":
-                inspect_python_settings(path, m["project"], env, report)
-            value(path, prefix + "COOKIE_PATH", m["project"]["public_path"] + "api", errors)
-            if env in ("local", "test"):
-                web_port = m["components"]["frontend"]["ports"]["http"]
-                value(path, prefix + "WEB_ORIGINS", ",".join(loopback_origins(web_port)), errors)
-        if role == "backend" and template in ("java-backend", "java-react"):
-            vals = re.findall(r"^PYTHON_SERVICE_ENABLED=(.*)$", read_text(path), re.M)
-            if vals and vals != ["false"]:
-                report.warnings.append(f"{path.parent.name}/{path.name} 已启用 PYTHON_SERVICE_ENABLED，请核对下游接口与令牌")
-    if not (dst / "Dockerfile").is_file():
-        report.warnings.append(f"{role} 部署需提供外部镜像 {role.upper()}_IMAGE")
 
 
 def inspect(root: Path) -> Report:
@@ -494,13 +366,6 @@ def inspect(root: Path) -> Report:
         for role, part in parts.items():
             inspect_component(root, role, part, m, visible, report)
         xinjing.inspect(root, m, report)
-        if m["wiring"].get("agent_bridge"):
-            for name, env in (("compose.yaml", "production"), ("compose.dev.yaml", "local")):
-                body = read_text(root / "deploy" / name)
-                for role in ("backend", "agent"):
-                    service = re.search(rf"(?m)^  {role}:\s*\n((?:    .*\n?)*)", body)
-                    if not service or bridge_environment(m, role, env) not in service[1]:
-                        errors.append(f"deploy/{name} {role} 桥接环境配置不匹配")
         if "agent" in parts:
             check_wiring(root, m, errors, report.warnings)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:

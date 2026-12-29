@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from . import xinjing
+from .compose import compose, overrides
 from .common import ENVIRONMENTS, LEGACY_TEMPLATES, contract, read_text, resource, write_text
 from .plan import LIGHT_PREFIX, START_ORDER, is_light, loopback_origins, runtime_records
 
@@ -22,6 +23,9 @@ def _merge(path: Path, text: str) -> None:
         original = read_text(path)
         if path.suffix == ".md":
             text = text.rstrip() + "\n\n---\n\n" + original
+        elif path.name == ".gitignore":
+            # Negations are order-sensitive. Replaying the complete block protects flat exports.
+            text = original.rstrip() + "\n\n" + text
         else:
             existing = set(original.splitlines())
             additions = "".join(line + "\n" for line in text.splitlines() if line not in existing)
@@ -333,198 +337,6 @@ def bridge_environment(manifest, role, environment):
     return "".join(f'      {key}: "{value}"\n' for key, value in values.items())
 
 
-def _binding(item):
-    folder = ".startup" if item["template"] == "agent" else ".runtime/targets"
-    mount = "/service/backend" if item["template"] == "agent" else "/app"
-    context = ".." if item["dir"] == "." else "../" + item["dir"]
-    return f"{context}/{folder}:{mount}/{folder}"
-
-
-def _dev_overrides(deploy, manifest):
-    commands = {"agent": '[".venv/bin/python", "-m", "app.startup", "prepare", "local"]',
-                "python-backend": '["sh", "scripts/container.sh", "/app/.venv", "prepare"]',
-                "java-backend": '["prepare"]'}
-    prepare = []
-    for role, item in manifest["components"].items():
-        if item["template"] not in commands:
-            continue
-        mount = _binding(item)
-        prepare.append(f'  {role}:\n    command: {commands[item["template"]]}\n    volumes:\n      - "{mount}:rw"\n')
-        if role == "agent" and not is_light(manifest):
-            write_text(deploy / "compose.agent-postgres.yaml", f'services:\n  agent:\n    volumes:\n      - "{mount}:ro"\n')
-    if prepare:
-        write_text(deploy / "compose.prepare.yaml", "services:\n" + "".join(prepare))
-    owner = xinjing.owner(manifest)
-    if owner:
-        write_text(deploy / "compose.xinjing.yaml", f"services:\n  {owner}:\n    volumes:\n"
-                   '      - type: bind\n        source: "${XJ_PUBLIC_KEY_HOST_FILE:?Set public key file}"\n'
-                   '        target: /run/keys/xinjing.pem\n        read_only: true\n'
-                   '        bind:\n          create_host_path: false\n')
-
-
-def _compose(manifest: dict, environment: str, public_path: str = "/") -> str:
-    components = manifest["components"]
-    services = ["services:\n"]
-    dev = environment == "local"
-    for role, item in components.items():
-        template = item["template"]
-        spec = contract(template)
-        docker = spec.get("docker")
-        port = item["ports"]["http"]
-        context = ".." if item["dir"] == "." else f"../{item['dir']}"
-
-        if "startup" not in manifest and role == "agent" and not is_light(manifest) and (
-                (dev and not manifest["wiring"].get("agent_bridge"))
-                or any(contract(c["template"]).get("docker") is None for c in components.values())):
-            services.append(_template("deploy/agent.yaml").format(
-                port=port, context=context, environment=environment, bridge=bridge_environment(manifest, role, environment),
-            ))
-            continue
-
-        if docker is None:
-            # Legacy template without Dockerfile (java-react / python-react).
-            internal = 80 if role == "frontend" else port
-            services.append(_template("deploy/external.yaml").format(
-                role=role, image=role.upper() + "_IMAGE", port=port, internal=internal,
-            ))
-            if role == "frontend":
-                services.append("    volumes:\n      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro\n"
-                                "    depends_on:\n      - backend\n")
-                if "agent" in components:
-                    services.append("      - agent\n")
-            else:
-                services.append(f"    env_file:\n      - {context}/.env.{environment}\n    environment:\n")
-                port_key = spec["port_key"]
-                host_key = _host_env_key(template, port_key)
-                if host_key:
-                    services.append(f'      {host_key}: "0.0.0.0"\n')
-                services.append(f'      {port_key}: "{port}"\n')
-            continue
-
-        internal = docker["container_port"]
-        image_var = role.upper() + "_IMAGE"
-        block = [f"  {role}:\n"]
-        if dev:
-            block.append(f"    build:\n      context: {context}\n")
-            if docker.get("target"):
-                block.append(f"      target: {docker['target']}\n")
-            if template == "react-frontend":
-                block.append(f'      args:\n        PUBLIC_PATH: "{public_path}"\n')
-            elif role == "agent":
-                block.append("      args:\n        - PIP_INDEX_URL\n")
-        else:
-            block.append(f'    image: "${{{image_var}}}"\n')
-
-        startup = "startup" in manifest and template in ("java-backend", "python-backend", "agent")
-        if startup:
-            path = f"{context}/.env.local.compose.local" if dev else f"./.env.{role}.production"
-            block.append("    env_file:\n")
-            if dev and role != "agent":
-                block.append(f"      - path: {context}/.env.local\n")
-            block.append(f"      - path: {path}\n        required: true\n        format: raw\n")
-        if role == "agent":
-            if dev and not startup:
-                block.append(f"    env_file:\n      - path: {context}/.env.{environment}\n        required: false\n")
-            block.append(
-                f"    environment:\n"
-                f"      APP_ENV: {environment}\n"
-                f"      AGENT_WORKSPACE_DIR: /service/workspace\n"
-            )
-            if dev:
-                block.append('      SERVER_HOST: "0.0.0.0"\n')
-                if not is_light(manifest):
-                    block.append(f'      SERVER_PORT: "{internal}"\n'
-                                 '      AGENT_LIGHT_ENABLED: "false"\n      AGENT_API_PREFIX: "/api"\n')
-            block.append(bridge_environment(manifest, role, environment))
-            block.append(xinjing.compose(manifest, role, root=True))
-            if is_light(manifest) or dev:
-                probe = LIGHT_PREFIX + "/health" if is_light(manifest) else spec["runtime"]["health_path"]
-                block.append("    healthcheck:\n"
-                             '      test: ["CMD", ".venv/bin/python", "-c", "from urllib.request import urlopen; '
-                             f"urlopen('http://127.0.0.1:{internal}{probe}', timeout=3).close()\"]\n"
-                             "      interval: 10s\n      timeout: 5s\n      retries: 5\n")
-            if dev:
-                block.append("      start_period: 30s\n")
-                block.append(f'    volumes:\n      - "{context}/.agent-workspace:/service/workspace"\n')
-                if startup and is_light(manifest):
-                    block.append(f'      - "{_binding(item)}:ro"\n')
-            else:
-                block.append("    volumes:\n      - agent_workspace:/service/workspace\n")
-            block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
-        elif template == "react-frontend":
-            backend_item = components.get("backend")
-            if is_light(manifest):
-                api_target = f"http://agent:{_container_port(components['agent'])}"
-            elif backend_item:
-                api_target = f"http://backend:{_container_port(backend_item)}"
-            else:
-                api_target = "${API_PROXY_TARGET:-http://host.docker.internal:15011}"
-                if "startup" in manifest:
-                    if dev:
-                        block.append(f"    env_file:\n      - path: {context}/.env.local.compose.local\n"
-                                     "        required: true\n        format: raw\n")
-                        api_target = None
-                    else:
-                        api_target = "${API_PROXY_TARGET:?Set API_PROXY_TARGET}"
-            block.append(
-                f"    environment:\n"
-                f"      APP_ENV: production\n"
-                f'      FRONTEND_HOST: "0.0.0.0"\n'
-                f'      FRONTEND_PORT: "{internal}"\n'
-            )
-            if api_target:
-                block.append(f'      API_PROXY_TARGET: "{api_target}"\n')
-            if "agent" in components:
-                block.append(f'      AGENT_PROXY_TARGET: "http://agent:{_container_port(components["agent"])}"\n')
-            if dev and xinjing.owner(manifest):
-                block.append(f'    volumes:\n      - "{xinjing.DEV_MOUNT}"\n')
-            deps = [dep for dep in ("backend", "agent") if dep in components]
-            if deps:
-                block.append("    depends_on:\n" + "".join(f"      - {dep}\n" for dep in deps))
-            block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
-        else:
-            if dev and not startup and template in ("java-backend", "python-backend"):
-                block.append(f"    env_file:\n      - path: {context}/.env.local\n"
-                             f"      - path: {context}/.env.local.local\n        required: false\n")
-            elif dev and not startup:
-                block.append(f"    env_file:\n      - {context}/.env.{environment}\n")
-            port_key = spec.get("port_key", "SERVER_PORT")
-            host_key = _host_env_key(template, port_key)
-            block.append("    environment:\n")
-            if template == "java-backend":
-                block.append(f"      APP_ENV: {environment}\n")
-                if "frontend" in components:
-                    block.append(f'      AUTH_COOKIE_PATH: "{public_path}api"\n')
-                    if not dev:
-                        block.append('      AUTH_WEB_ORIGINS: "${AUTH_WEB_ORIGINS}"\n')
-            elif template == "python-backend":
-                block.append(f"      APP__ENV: {environment}\n")
-                if "frontend" in components:
-                    block.append(f'      AUTH__COOKIE_PATH: "{public_path}api"\n')
-                    if not dev:
-                        block.append('      AUTH__WEB_ORIGINS: "${AUTH__WEB_ORIGINS:?Set AUTH__WEB_ORIGINS}"\n')
-            elif template in ("java-service", "python-service"):
-                block.append(f"      SERVICE_ENV: {environment}\n")
-            block.append(bridge_environment(manifest, role, environment))
-            block.append(xinjing.compose(manifest, role, root=True))
-            if host_key:
-                block.append(f'      {host_key}: "0.0.0.0"\n')
-            block.append(f'      {port_key}: "{internal}"\n')
-            block.append(f'    ports:\n      - "127.0.0.1:{port}:{internal}"\n')
-        if startup:
-            if dev and role == "backend":
-                block.append(f'    volumes:\n      - "{_binding(item)}:ro"\n')
-            identity = f'      PROJECT_ID: "{manifest["project"]["id"]}"\n'
-            if not dev:
-                identity += '      DATABASE_MIGRATION_MODE: "validate"\n'
-            block = [line.replace("    environment:\n", "    environment:\n" + identity) for line in block]
-        services.append("".join(block))
-
-    if not dev and "agent" in components and not any(contract(c["template"]).get("docker") is None for c in components.values()):
-        services.append("\nvolumes:\n  agent_workspace:\n")
-    return "".join(services)
-
-
 def _nginx(components: dict, base: str) -> str:
     backend = components["backend"]
     target = f"http://backend:{backend['ports']['http']}"
@@ -619,9 +431,9 @@ def render(root: Path, manifest: dict) -> None:
     _documents(root, manifest, components)
     _scripts(root / "scripts", manifest, components)
     if "startup" in manifest:
-        _dev_overrides(root / "deploy", manifest)
+        overrides(root / "deploy", manifest)
         _merge(root / "deploy/README.md", _template("deploy/startup.md"))
-    write_text(root / "deploy/compose.yaml", _compose(manifest, "production", project["public_path"]))
-    write_text(root / "deploy/compose.dev.yaml", _compose(manifest, "local", project["public_path"]))
+    write_text(root / "deploy/compose.yaml", compose(manifest, "production"))
+    write_text(root / "deploy/compose.dev.yaml", compose(manifest, "local"))
     if "frontend" in components and components["frontend"]["template"] in LEGACY_TEMPLATES:
         write_text(root / "deploy/nginx/default.conf", _nginx(components, project["public_path"]))

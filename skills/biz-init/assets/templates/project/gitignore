@@ -1,8 +1,6 @@
 # 本机配置与开发产物
-.env
-.env.*
+.env*
 !.env.example
-.env.*.local
 .startup/
 *.log
 *.pid

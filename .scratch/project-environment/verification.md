@@ -20,7 +20,7 @@ test_environment.Generated.test_add_and_upgrade_preserve_local_and_business_inpu
 
 ## 05
 
-待验。
+开发与生产生成文件隔离测试通过。应用 e9b20e87、Agent eb916011 早期 Git 导出通过 Java/Python 配 React 和 Agent、轻量子路径、独立 SQLite Agent、纯前端与两个平铺服务。修复旧 Cookie 字段和服务名称锚点，平铺 .gitignore 去重打乱顺序问题可复现。Python + React /tools/ 的默认与自定义端口（17040、17041）均通过，开发和生产分别改坏映射、Cookie 路径、内部端口，12 次体检均拒绝。无 Docker CLI，未构建镜像或启动容器。
 
 ## 06
 

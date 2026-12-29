@@ -126,7 +126,7 @@ def check_service(backend, errors, *, startup=False):
         "app/bootstrap.py": ("bind_application(", 'include_router(application_router, prefix="/api")'),
         "app/business/agent.py": ("light.LocalClient(", "light.build_router(", "light.verify_admin", "build_access("),
         "app/business/light/settings.py": ("AGENT_ID", "AGENT_LIGHT_ENABLED", "AGENT_AUTH_MODE", "AGENT_BRIDGE_ENABLED",
-                                           "AGENT_API_PREFIX", "AUTH__WEB_ORIGINS", "AUTH__COOKIE_PATH"),
+                                           "AGENT_API_PREFIX", "AUTH_WEB_ORIGINS", "AUTH_COOKIE_PATH"),
         "app/business/light/__init__.py": ("from .client import LocalClient", "from .db import schema", "build_router"),
         "app/business/light/db/__init__.py": ("schema = BusinessSchema(",),
         "app/business/light/security.py": ("def verify_password(", "def token_hash("),

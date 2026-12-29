@@ -77,6 +77,7 @@ class Generated(unittest.TestCase):
             "uv.lock": "[[package]]\n" + pkg + 'source = { virtual = "." }\n',
             "src/service_app/application.py": 'app(title="python-service-template", version="0.1.0")',
             "scripts/package.py": 'archive = "python-service-template.tar.gz"',
+            ".gitignore": ".env*\n!.env.example\n",
             ".env.local": "INJECTED=must-never-export", ".env.example": "SERVER_PORT=15014",
             "Dockerfile": "FROM scratch\nCOPY . .", ".dockerignore": ".env*\n.startup\n.runtime\n",
             "service.sh": "exit 0\n", "service.ps1": "exit 0\n",
@@ -252,3 +253,15 @@ class Generated(unittest.TestCase):
         self.call("template-finalize", *args, "--commit", sha)
         self.assertIn(b"# REQUEST_TAG=", local.read_bytes())
         self.assertIn(b"BIZ_LABEL='mine#1'", local.read_bytes())
+
+    def test_development_compose_and_production_isolation(self):
+        folder = self.new()
+        dev = (folder / "deploy/compose.dev.yaml").read_text("utf8")
+        prod = (folder / "deploy/compose.yaml").read_text("utf8")
+        self.assertIn("APP_ENV_FILE: /run/config/local.env", dev)
+        self.assertIn("../.env.local", dev)
+        self.assertIn("APP_ENV: production", prod)
+        self.assertNotIn("env_file:", prod + dev)
+        self.assertNotIn("DATABASE_", prod + dev)
+        self.assertNotIn(".env.", prod)
+        self.assertIn("APP_ENV_FILE", (folder / "deploy/compose.backend.file.yaml").read_text("utf8"))

@@ -240,7 +240,7 @@ def _export_java_service(root: Path, dest: Path, spec: dict, manifest: dict, rol
         "<name>java-service-template</name>": f"<name>{name}</name>",
         "<finalName>java-service-template</finalName>": f"<finalName>{name}</finalName>",
     })
-    _edit(dest / "src/main/resources/application.yml", {"name: java-service-template": f"name: {name}"})
+    _edit(dest / "src/main/resources/application.yml", {"APP_NAME:java-service-template": f"APP_NAME:{name}"})
     for script in ("Dockerfile", "scripts/linux/project.sh", "scripts/windows/project.ps1",
                    "build.sh", "start.sh", "restart.sh", "windows/project.ps1"):
         if (dest / script).is_file():
@@ -266,7 +266,8 @@ def _export_python_service(root: Path, dest: Path, spec: dict, manifest: dict, r
 
     _python_package(dest, "python-service-template", name, version)
     app_py = dest / "src/service_app/application.py"
-    _edit(app_py, {'title="python-service-template"': f'title="{name}"'})
+    if "title=settings.app_name" not in read_text(app_py):
+        _edit(app_py, {'title="python-service-template"': f'title="{name}"'})
     _sub(app_py, r'version="[^"]+"', f'version="{version}"')
     _edit(dest / "scripts/package.py", {'"python-service-template.tar.gz"': f'"{name}.tar.gz"'})
 
