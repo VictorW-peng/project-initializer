@@ -214,6 +214,28 @@ def runtime_records(manifest: dict):
         yield role, part["dir"], template, part["ports"]["http"], health
 
 
+def startup_plan(plan, database_type=None, separate=False):
+    parts = plan["components"]
+    backend = parts.get("backend", {}).get("template")
+    storage = {}
+    if backend in ("java-backend", "python-backend"):
+        if database_type not in (None, "postgresql") and not (database_type == "oracle" and backend == "python-backend"):
+            raise ValueError("应用数据库类型不支持")
+        storage["backend"] = database_type or "postgresql"
+    if "agent" in parts:
+        storage["agent"] = "postgresql" if storage else database_type or "postgresql"
+        if storage["agent"] != "postgresql" and not (
+                storage["agent"] == "sqlite" and set(parts) == {"agent"}):
+            raise ValueError("仅独立本地 Agent 可选择 SQLite")
+    if database_type is not None and not storage:
+        raise ValueError("无库服务不能设置数据库")
+    shared = storage == {"backend": "postgresql", "agent": "postgresql"}
+    if type(separate) is not bool or (separate and not shared):
+        raise ValueError("独立库选项只适用于应用与 Agent 同用 PostgreSQL")
+    return {"schema_version": 2, "storage": storage, "separate_agent_db": separate,
+            "shared_database": ["backend", "agent"] if shared and not separate else []}
+
+
 def replan(old: dict, extra=None, port=None, agent_entries=None) -> dict:
     if extra != "agent" and agent_entries is not None:
         raise ValueError("--agent-entry 仅能用于追加 agent")
@@ -246,9 +268,16 @@ def replan(old: dict, extra=None, port=None, agent_entries=None) -> dict:
         login_mode=old["wiring"].get("application", {}).get("login_mode", "local"), **kwargs,
     )
     if "startup" in old:
-        if old["startup"] != {"schema_version": 1} or type(old["startup"]["schema_version"]) is not int:
-            raise ValueError("不支持的 startup 声明版本")
-        plan["startup"] = old["startup"].copy()
+        previous = old["startup"]
+        if previous == {"schema_version": 1}:
+            plan["startup"] = previous.copy()
+        else:
+            storage = previous["storage"]
+            target = storage.get("backend", storage.get("agent"))
+            separate = previous["separate_agent_db"]
+            if previous != startup_plan(old, target, separate):
+                raise ValueError("不支持的 startup 声明或同库关系")
+            plan["startup"] = startup_plan(plan, target, separate)
     # Replanning an existing project must never upgrade its generated assets.
     if "initializer" not in old:
         del plan["initializer"]

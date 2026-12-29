@@ -123,13 +123,6 @@ def check_python_bridge(backend):
         code = re.sub(r"(?m)^\s*#.*", "", text)
         if not all(marker in code for marker in markers):
             raise ValueError(f"{path} 缺少 Python 应用端助手访问实现或注册")
-    for name in ENVS:
-        path = backend / name
-        check_path(path)
-        text = read_text(path) if path.is_file() else ""
-        for key in ("AGENT_BRIDGE_ENABLED", "AGENT_BRIDGE_APP_ID", "AGENT_BRIDGE_TOKEN"):
-            if len(re.findall(rf"(?m)^{key}=", text)) != 1:
-                raise ValueError(f"{path} 需唯一声明 {key}")
 
 
 def enable_bridge(backend):
@@ -258,25 +251,6 @@ def _wire_modern(frontend: Path, manifest: dict, front_dir: str) -> None:
             if name.startswith("src/modules/agent/") and (frontend / name).exists():
                 raise ValueError(f"{front_dir}/{name} 已存在，拒绝覆盖")
             write_text(frontend / name, text)
-    target_url = _target(manifest)
-    for name in ENVS:
-        path = frontend / name
-        body = read_text(path)
-        if is_light(manifest):
-            if re.findall(r"(?m)^API_PROXY_TARGET=(.*)$", body) != ["http://127.0.0.1:15011"]:
-                raise ValueError(f"{front_dir}/{name} 已定制 API_PROXY_TARGET，拒绝覆盖")
-            set_env(path, {"API_PROXY_TARGET": target_url})
-            body = read_text(path)
-        if any(value.strip() not in ("", "''", '""') for value in AGENT_TARGET.findall(body)):
-            raise ValueError(f"{front_dir}/{name} 已有 AGENT_PROXY_TARGET，拒绝覆盖")
-        if AGENT_TARGET.search(body):
-            set_env(path, {"AGENT_PROXY_TARGET": target_url})
-        elif COMMENTED_AGENT_TARGET.search(body):
-            updated = COMMENTED_AGENT_TARGET.sub(f"AGENT_PROXY_TARGET={target_url}", body, count=1)
-            write_text(path, updated)
-        else:
-            write_text(path, body.rstrip() + "\n\n# Agent 开发代理地址，随 Agent 本机端口设置。\n")
-            set_env(path, {"AGENT_PROXY_TARGET": target_url})
 
 
 def _wire_legacy(frontend: Path, manifest: dict, front_dir: str) -> None:
@@ -350,7 +324,7 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
     agent = parts["agent"]
     if manifest["wiring"].get("agent_bridge"):
         backend = root / parts["backend"]["dir"]
-        for name in ENVS:
+        for name in (".env.example",):
             path = backend / name
             if path.is_file() and re.findall(r"^AGENT_BRIDGE_ENABLED=(.*)$", read_text(path), re.M) != ["true"]:
                 errors.append(f"{parts['backend']['dir']}/{name} 需启用 AGENT_BRIDGE_ENABLED")
@@ -371,7 +345,7 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
             except ValueError as exc:
                 errors.append(str(exc))
         if "startup" in manifest:
-            warnings.append("用根 setup 一次配置两端 AGENT_BRIDGE_TOKEN，另核验应用权限和正式认证")
+            warnings.append("用 dev start 一次配置两端 AGENT_BRIDGE_TOKEN，另核验应用权限和正式认证")
         else:
             warnings.append("运行前按环境注入 AGENT_ID、AGENT_BRIDGE_TOKEN，核验应用权限和正式认证，不使用示例身份")
     if "frontend" not in parts:
@@ -383,7 +357,7 @@ def check_wiring(root: Path, manifest: dict, errors: list[str], warnings: list[s
         path = frontend / name
         return read_text(path) if path.is_file() else ""
 
-    for name in ENVS:
+    for name in (".env.example",):
         targets = AGENT_TARGET.findall(read(name))
         if [value.strip() for value in targets] != [_target(manifest)]:
             errors.append(f"{front_dir}/{name} 应配置 AGENT_PROXY_TARGET={_target(manifest)}")

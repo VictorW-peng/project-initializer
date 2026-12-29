@@ -31,12 +31,7 @@ def _merge(path: Path, text: str) -> None:
 
 def _git_files(root: Path, components: dict) -> None:
     ignore = _template("project/gitignore")
-    for role, item in components.items():
-        directory = "" if item["dir"] == "." else item["dir"] + "/"
-        if role == "agent":
-            ignore += f"/{directory}build.env\n"
-        else:
-            ignore += "".join(f"!/{directory}.env.{env}\n" for env in ENVIRONMENTS)
+    ignore += "build.env\n"
     _merge(root / ".gitignore", ignore)
     _merge(root / ".gitattributes", _template("project/gitattributes"))
 
@@ -570,6 +565,7 @@ def _runner(root, manifest, components):
                            for k, v in components.items()}, "wiring": manifest["wiring"]}
     write_text(root / "startup.py", _template("scripts/startup.py").replace("{}  # @PLAN@", repr(plan)))
     write_text(root / "startup_contract.py", read_text(Path(__file__).with_name("startup_contract.py")))
+    write_text(root / "environment.py", read_text(Path(__file__).with_name("environment.py")))
     write_text(root / "startup.schema.json", read_text(resource("startup.schema.json")))
     for ext in ("sh", "ps1"):
         for action in ("check", "install", "setup", "start"):

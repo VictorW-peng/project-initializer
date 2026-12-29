@@ -51,7 +51,8 @@ def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
         backend = parts["backend"]
         if "backend" in roles and backend["template"] == "python-backend":
             wiring.check_python_bridge(root / backend["dir"])
-        wiring.enable_bridge(root / backend["dir"])
+        if "startup" not in manifest:
+            wiring.enable_bridge(root / backend["dir"])
     if "agent" in roles and manifest["wiring"]["agent"]:
         if progress:
             progress("chat")
@@ -123,8 +124,8 @@ def create(target, manifest, configs, no_commit, *, progress=None):
 
 
 def require_add_compatible(old, capability):
-    if "startup" not in old and capability != "algorithm":
-        raise ValueError("旧工程缺少启动声明，请独立评估接管后再追加有库服务")
+    if old.get("startup", {}).get("schema_version") != 2:
+        raise ValueError("旧工程缺少启动声明，请独立评估接管后再追加服务")
 
 
 def additional_plan(old, capability, port, agent_entries=None):

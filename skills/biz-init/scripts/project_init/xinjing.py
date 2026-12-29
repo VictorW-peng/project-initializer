@@ -134,25 +134,6 @@ def configure(root, manifest):
         write_json(path, data)
     write_json(root / "deploy" / DEV_CONFIG, _dev_config(front))
     _test_login_modes(front)
-    if role == "agent":
-        # Agent's read_example rejects enabled defaults. Inject only at launch.
-        _public_env(server / ".env.example", example=True)
-        return
-    for env in ENVIRONMENTS:
-        path = server / f".env.{env}"
-        _public_env(path)
-        set_env(path, DEFAULTS)
-    path = server / "compose.yaml"
-    body = read_text(path)
-    for row in compose(manifest, role).splitlines():
-        key = row.strip().split(":")[0]
-        # Only replace the two published forms, never absorb literal deployment inputs.
-        default = {"AUTH_LOGIN_MODE": "local", "XJ_ENTRY_ENABLED": "false", "XJ_FIRST_VISIT": "pending"}
-        slot = "${" + key + ":-" + default.get(key, "") + "}"
-        body, count = re.subn(rf"(?m)^      {key}:(?: {re.escape(slot)})?$", lambda _: row, body)
-        if count != 1:
-            raise ValueError(f"{path} 缺少或重复 {key}")
-    write_text(path, body)
 
 
 def _require(directory, name, *markers):
@@ -260,23 +241,13 @@ def inspect(root, manifest, report):
             _runtime(path, "xinjing", env == "local")
         elif path.is_file() and read_json(path).get("auth", {}).get("loginMode", "local") != "local":
             report.errors.append(f"{path} 未选择芯境登录")
-    names = ["example"] if role == "agent" else ENVIRONMENTS
-    for env in names:
-        path = server / f".env.{env}"
-        if enabled:
-            _public_env(path, example=role == "agent", selected=role != "agent")
-        elif path.is_file() and re.search(r"(?m)^(AUTH_LOGIN_MODE=xinjing|XJ_ENTRY_ENABLED=true)$", read_text(path)):
-            report.errors.append(f"{path} 未选择芯境登录")
     if not enabled:
         return
-    for env in ENVIRONMENTS:
-        path = front / f".env.{env}"
-        if re.search(r"(?mi)^\s*(?:export\s+)?(?:VITE_)?(?:AUTH_LOGIN_MODE|XJ_\w+)\s*=", read_text(path)):
-            report.errors.append(f"{path} 网页不得包含服务端芯境配置")
-    if role == "backend" and "agent" in parts:
-        path = root / parts["agent"]["dir"] / ".env.example"
-        if re.search(r"(?m)^(?:AUTH_LOGIN_MODE|XJ_\w+)=", read_text(path)):
-            _public_env(path, example=True)
+    for key in ("AUTH_LOGIN_MODE=xinjing",):
+        if key not in read_text(server / ".env.example"):
+            report.errors.append("会话服务未启用芯境")
+    if re.search(r"(?mi)^(AUTH_LOGIN_MODE|XJ_\w+)=", read_text(front / ".env.example")):
+        report.errors.append("前端不得包含服务端芯境配置")
     _check_server(server, parts[role]["template"])
     _check_front(front)
     if role == "backend":

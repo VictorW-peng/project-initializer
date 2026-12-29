@@ -90,7 +90,7 @@ def set_env(path: Path, values: dict) -> None:
 def blocked(name: str, agent: bool = False) -> bool:
     name = name.casefold()
     if name.startswith(".env"):
-        return name != ".env.example" and (agent or name not in {".env." + e for e in ENVIRONMENTS})
+        return name != ".env.example"
     return (name in BLOCKED or (agent and name in {"build.env", "test-host"}) or name in {".coverage", ".ds_store", "id_rsa", "id_ed25519"}
             or name.endswith((".log", ".pyc", ".pyo", ".pid", ".key", ".pfx", ".pem", ".sqlite3")))
 

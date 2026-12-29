@@ -371,7 +371,7 @@ def inspect_component(root, role, part, m, visible, report):
 
     if has_modern_app_meta:
         _check_app_identity(dst, role, part, m, report)
-        if template in ("java-backend", "python-backend"):
+        if template in ("java-backend", "python-backend") and "startup" not in m:
             inspect_development_backend(root, part, report, startup="startup" in m)
 
     if template == "python-backend" and "application" in m["wiring"]:
@@ -381,7 +381,7 @@ def inspect_component(root, role, part, m, visible, report):
         )], errors)
         if exporter.is_file() and "--scope" not in read_text(exporter):
             report.warnings.append(f"{directory}/scripts/export_openapi.py 未发现 --scope application，请核对模板后再同步")
-        if (dst / "compose.yaml").is_file():
+        if "startup" not in m and (dst / "compose.yaml").is_file():
             inspect_python_compose(read_text(dst / "compose.yaml"), f"{directory}/compose.yaml", m, errors)
         if python_project_identity(dst) != (f"{m['project']['id']}-backend", m["project"]["version"]):
             errors.append(f"{directory}/pyproject.toml、uv.lock 项目身份不符")
@@ -409,6 +409,10 @@ def inspect_component(root, role, part, m, visible, report):
             errors.append(f"{role}/application.json 项目身份不符")
         if app["backend_dir"] != part["dir"] or app.get("frontend_dir") != part.get("frontend_dir"):
             errors.append("Agent 挂载目录不一致")
+    if m.get("startup", {}).get("schema_version") == 2:
+        if directory / ".env.example" not in visible or directory / "startup.json" not in visible:
+            errors.append(f"{role} 声明或样例未进入公开范围")
+        return
     for env in (("example",) if role == "agent" else ENVIRONMENTS):
         path = dst / (".env." + env)
         relative = path.relative_to(root)
@@ -448,6 +452,9 @@ def inspect(root: Path) -> Report:
     try:
         m = read_manifest(root)
         startup.inspect(root, m, report)
+        if m.get("startup", {}).get("schema_version") != 2:
+            report.warnings.append("旧工程仅检查公开清单，不读取环境文件")
+            return report
         parts = m["components"]
         require(root, ROOT_FILES, errors)
         if "initializer" in m:

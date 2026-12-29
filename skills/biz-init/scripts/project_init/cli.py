@@ -7,7 +7,7 @@ import sys
 
 from . import assembly, doctor, root_assets, startup, template_diff
 from .common import read_json
-from .plan import AGENT_ENTRIES, BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan
+from .plan import AGENT_ENTRIES, BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan, startup_plan
 from .source import describe_sources, resolve, resolved_sources
 
 
@@ -22,6 +22,8 @@ def parser():
     new.add_argument("--backend", choices=BACKENDS, help="业务后端（默认交互为 java-backend）")
     new.add_argument("--base", choices=BASES, help="兼容快捷底座选项（与 --frontend/--backend 互斥）")
     new.add_argument("--login-mode", choices=("local", "xinjing"), help="应用登录方式（默认 local）")
+    new.add_argument("--database-type", choices=("postgresql", "sqlite", "oracle"))
+    new.add_argument("--separate-agent-db", action="store_true", default=None)
     new.add_argument("--layout", choices=("flat", "monorepo"))
     new.add_argument("--capabilities", nargs="+", action="extend", metavar="CAP")
     new.add_argument("--no-commit", action="store_true", default=None)
@@ -93,7 +95,7 @@ def capabilities(values):
 def options(args):
     config = read_json(Path(args.config)) if args.config else {}
     keys = {"name", "project_id", "base", "frontend", "backend", "layout", "capabilities",
-            "public_path", "version", "source_mode", "sources", "target_dir", "ports", "no_commit", "agent_entries", "login_mode"}
+            "public_path", "version", "source_mode", "sources", "target_dir", "ports", "no_commit", "agent_entries", "login_mode", "database_type", "separate_agent_db"}
     if unknown := config.keys() - keys:
         raise ValueError(f"未知配置项 {sorted(unknown)}")
     if args.sources is None and config.get("sources") is not None:
@@ -152,11 +154,13 @@ def options(args):
     no_commit = config.pop("no_commit", False)
     if not isinstance(no_commit, bool):
         raise ValueError("no_commit 应为布尔值")
+    storage = config.pop("database_type", None)
+    separate = config.pop("separate_agent_db", False)
     plan = project_plan(target, **config)
     if interactive and "application" in plan["wiring"] and "login_mode" not in config:
         config["login_mode"] = input("应用登录方式 (local/xinjing，默认 local) > ").strip() or "local"
         plan = project_plan(target, **config)
-    plan["startup"] = {"schema_version": 1}
+    plan["startup"] = startup_plan(plan, storage, separate)
     return target, plan, sources, no_commit, interactive
 
 

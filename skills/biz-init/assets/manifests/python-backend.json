@@ -6,7 +6,7 @@
   "source_subdir": "python-backend-template",
   "exclude": ["tests-template", "docs/docs/template-initialization.md"],
   "standards": ["python", "database", "auth-contract.md"],
-  "port_key": "SERVER__PORT",
+  "port_key": "SERVER_PORT",
   "original_port": 15012,
   "upgrade": {
     "protected": [
@@ -23,9 +23,7 @@
       "pyproject.toml",
       "uv.lock",
       "build.env",
-      ".env.local",
-      ".env.test",
-      ".env.production",
+      ".env.example",
       "src/app/core/config.py",
       "src/app/observability/config.py",
       "scripts/export_openapi.py",

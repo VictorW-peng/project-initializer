@@ -4,6 +4,9 @@ import re
 from .common import check_path, contract, read_json, read_text, resource, write_text
 from .source import git
 from .startup_contract import load, parse
+from .environment import configure, render, guard
+from .common import write_json
+from copy import deepcopy
 
 
 def schema():
@@ -47,17 +50,17 @@ def describe(plan, roles, declarations):
             continue
         db = data["database"]
         owner = app.get("session_owner", "none")
-        sqlite = role == "agent" and owner != "agent"
+        sqlite = plan["startup"]["storage"].get(role) == "sqlite"
         fixed = {"role": role, "light": str(owner == "agent").lower(), "session_owner": owner,
                  "bridge": str(bool(plan["wiring"].get("agent_bridge"))).lower(),
                  "login_mode": app.get("login_mode", "local"),
                  "storage": "sqlite" if sqlite else "postgresql" if db else "none"}
         report[role] = {
             "verified": True, "identity": plan["project"]["id"] + "-" + role, "tools": data["tools"],
-            "database": "sqlite" if sqlite else db and db["engine"],
+            "database": "sqlite" if sqlite else plan["startup"]["storage"].get(role),
             "privileges": db["privileges"] if db and not sqlite else [],
             "inputs": [{"key": item["key"], "when": item["when"], "required": item["required"]}
-                       for item in data["inputs"] if item["scope"] in ("runtime", "public")
+                       for item in data["inputs"] + data["business_inputs"] if item["scope"] in ("runtime", "public")
                        and all(k not in fixed or fixed[k] in values for k, values in item["when"].items())],
         }
     report["session_owner"] = app.get("session_owner", "none")
@@ -72,6 +75,11 @@ def inspect(root, plan, report):
             raise ValueError("项目启动标识缺失，核对清单与模板版本")
         report.warnings.append("旧工程没有启动声明，数据库归属和迁移历史未验证。请备份并独立评估接管。")
         return
+    if plan["startup"].get("schema_version") != 2:
+        report.warnings.append("旧版启动协议，仅可只读检查和比较差异")
+        return
+    if (root / ".git").exists():
+        guard(root, plan)
     for name in ("compose.yaml", "compose.dev.yaml"):
         path = root / "deploy" / name
         check_path(path)
@@ -99,6 +107,22 @@ def inspect(root, plan, report):
 
 def apply_identity(directory, plan, role, declaration, *, write=False):
     """Apply only declared public slots, then verify those same slots during doctor."""
+    expected = configure(deepcopy(declaration), plan, role)
+    example = directory / ".env.example"
+    check_path(example)
+    sample = render(expected, plan, role, "local")
+    if write:
+        write_json(directory / "startup.json", expected)
+        write_text(example, sample)
+        # Last matching Docker rule wins. Apply to each actual build context.
+        for path in [directory / ".dockerignore", *directory.glob("*.dockerignore")]:
+            check_path(path)
+            rules = ".env*\n!.env.example\n**/.env*\n**/.startup\n**/.runtime\n**/*.key\n**/*.pem\n**/build.env\n"
+            original = read_text(path) if path.exists() else ""
+            if not original.endswith(rules):
+                write_text(path, original.rstrip() + "\n" + rules)
+    elif declaration != expected or read_text(example) != sample:
+        raise ValueError(f"{role} startup.json 派生字段或 .env.example 不匹配")
     project = plan["project"]["id"]
     namespace = project.replace("-", "_")
     for item in declaration["identity"]:

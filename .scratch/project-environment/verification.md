@@ -8,7 +8,7 @@ Python 3.13.9，test_environment 和 test_startup_contract。先复现 v1 拒绝
 
 ## 02
 
-待验。
+test_environment.Generated 3 项通过。真实临时 Git 源含假私有文件，先复现仍依赖 .env.test，修复后验证平铺提交树、子目录忽略失效、强制跟踪、Git 故障和旧声明写前拒绝。Docker 发布和六模板实测待验。
 
 ## 03
 

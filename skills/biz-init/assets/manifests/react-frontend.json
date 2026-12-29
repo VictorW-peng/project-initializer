@@ -6,7 +6,7 @@
   "source_subdir": "react-frontend-template",
   "exclude": [],
   "standards": ["auth-contract.md"],
-  "port_key": "FRONTEND_PORT",
+  "port_key": "SERVER_PORT",
   "original_port": 15010,
   "upgrade": {
     "protected": [
@@ -39,9 +39,7 @@
       "runtime-config/**",
       "public/runtime-config.json",
       "public/integration/manifest.json",
-      ".env.local",
-      ".env.test",
-      ".env.production",
+      ".env.example",
       "build.env",
       "Dockerfile",
       ".dockerignore",

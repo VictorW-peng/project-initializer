@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from ..common import (
-    ENVIRONMENTS, contract, copy_tree, python_project_identity, read_json, read_text, set_env, write_json, write_text,
+    ENVIRONMENTS, contract, copy_tree, python_project_identity, read_json, read_text, write_json, write_text,
 )
 from ..frontend import named_pair, read_package
 from ..plan import loopback_origins
@@ -133,15 +133,6 @@ def _export_react_frontend(root: Path, dest: Path, spec: dict, manifest: dict, p
             rf":{port}\/app": f":{port}" + base.replace("/", r"\/") + "app",
         })
 
-    for env in ENVIRONMENTS:
-        path = dest / f".env.{env}"
-        if port_map:
-            _ports(path, port_map)
-        values = {"FRONTEND_PORT": port, "PUBLIC_PATH": base}
-        if has_backend:
-            values["API_PROXY_TARGET"] = f"http://127.0.0.1:{backend_port}"
-        set_env(path, values)
-
     frontend_docs(root, dest, package_name, identity["name"])
     _write_app_identity(dest, package_name, identity["version"], component["dir"], component.get("source_commit"))
 
@@ -182,22 +173,6 @@ def _export_java_backend(root: Path, dest: Path, spec: dict, manifest: dict) -> 
         _edit(dest / "compose.yaml", {f"127.0.0.1:{old_port}:{old_port}": f"127.0.0.1:{port}:{old_port}"})
         for file in ("app-server/src/main/resources/application.yml", "README.md", "AGENTS.md"):
             _ports(dest / file, port_map)
-
-    for env in ENVIRONMENTS:
-        path = dest / f".env.{env}"
-        if port_map:
-            _ports(path, port_map)
-        values = {
-            "SERVER_PORT": port,
-            "PYTHON_SERVICE_ENABLED": "false",
-            "REDIS_KEY_PREFIX": f"{name}:{env}:",
-        }
-        if "application" in manifest["wiring"]:
-            web_port = manifest["components"]["frontend"]["ports"]["http"]
-            values["AUTH_COOKIE_PATH"] = project["public_path"] + "api"
-            if env in ("local", "test"):
-                values["AUTH_WEB_ORIGINS"] = ",".join(loopback_origins(web_port))
-        set_env(path, values)
 
     java_backend_docs(root, dest, name)
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
@@ -244,32 +219,6 @@ def _export_python_backend(root: Path, dest: Path, spec: dict, manifest: dict) -
         for file in ("src/app/core/config.py", "tests/unit/test_config.py", "README.md", "AGENTS.md"):
             _ports(dest / file, port_map)
 
-    application = "application" in manifest["wiring"]
-    if application:
-        compose = dest / "compose.yaml"
-        if not re.search(r"(?m)^ +AUTH__WEB_ORIGINS:", read_text(compose)):
-            _edit(compose, {"APP__ENV: production": "APP__ENV: production\n"
-                            '      AUTH__WEB_ORIGINS: "${AUTH__WEB_ORIGINS:?Set AUTH__WEB_ORIGINS}"'})
-
-    for env in ENVIRONMENTS:
-        path = dest / f".env.{env}"
-        if port_map:
-            _ports(path, port_map)
-        values = {
-            "SERVER__PORT": port,
-            "APP__SERVICE_NAME": name,
-            "APP__SERVICE_VERSION": version,
-            "OBSERVABILITY__SERVICE_NAME": name,
-            "OBSERVABILITY__SERVICE_VERSION": version,
-            "OBSERVABILITY__METRICS_NAMESPACE": namespace,
-        }
-        if application:
-            values["AUTH__COOKIE_PATH"] = project["public_path"] + "api"
-            if env in ("local", "test"):
-                web_port = manifest["components"]["frontend"]["ports"]["http"]
-                values["AUTH__WEB_ORIGINS"] = ",".join(loopback_origins(web_port))
-        set_env(path, values)
-
     python_backend_docs(root, dest, name)
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
 
@@ -303,12 +252,6 @@ def _export_java_service(root: Path, dest: Path, spec: dict, manifest: dict, rol
                      "README.md", "docs/operations.md", "tests/runtime-contract.sh"):
             _ports(dest / file, port_map)
 
-    for env in ENVIRONMENTS:
-        path = dest / f".env.{env}"
-        if port_map:
-            _ports(path, port_map)
-        set_env(path, {"SERVICE_PORT": port})
-
     service_docs(root, dest, spec, name)
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
 
@@ -332,12 +275,6 @@ def _export_python_service(root: Path, dest: Path, spec: dict, manifest: dict, r
         for file in ("src/service_app/config.py", "Dockerfile", "compose.yaml",
                      "README.md", "docs/operations.md"):
             _ports(dest / file, port_map)
-
-    for env in ENVIRONMENTS:
-        path = dest / f".env.{env}"
-        if port_map:
-            _ports(path, port_map)
-        set_env(path, {"SERVICE_PORT": port})
 
     service_docs(root, dest, spec, name)
     _write_app_identity(dest, name, version, component["dir"], component.get("source_commit"))
