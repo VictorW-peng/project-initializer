@@ -185,6 +185,41 @@ class Generated(unittest.TestCase):
             guard(self.root, json.loads((self.root / "project-manifest.json").read_bytes()))
         self.assertNotIn("never-log-this", str(blocked.exception))
 
+    def test_env_git_diagnostics_and_untrusted_names(self):
+        folder = self.new("monorepo")
+        private = folder / ".env.local"
+        private.write_bytes(b"TOKEN=never-log-this\n")
+
+        def check(*expected):
+            for flag in ([], ["--apply"]):
+                with self.subTest(expected=expected, flag=flag):
+                    output = self.call("env", self.root, "--json", *flag, code=1)
+                    for text in expected:
+                        self.assertIn(text, output)
+                    self.assertNotIn("never-log-this", output)
+
+        self.env["PATH"] = ""
+        check("Git 检查失败")
+        self.env["PATH"] = os.environ["PATH"]
+        ignore = folder / ".gitignore"
+        original = ignore.read_bytes()
+        ignore.write_bytes(original + b"\n!.env.local\n")
+        check("未忽略", "services/backend/.env.local")
+        ignore.write_bytes(original)
+        for name, safe in ((".env.local", "services/backend/.env.local"), (".env.never-log-this", "私有路径"),
+                           (".startup/never-log-this", "services/backend/.startup"),
+                           (".runtime/never-log-this", "services/backend/.runtime")):
+            path = folder / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("TOKEN=never-log-this")
+            git(self.root, "add", "-f", str(path))
+            check("已跟踪", safe)
+            git(self.root, "reset", "-q", "--", str(path))
+        private.write_bytes(b"TOKEN=never-log-this\xff")
+        check("私有配置读取或写入失败")
+        (self.root / ".git").rename(self.base / "detached-index")
+        check("Git 根目录无效")
+
     def test_doctor_rejects_project_without_git(self):
         self.new()
         (self.root / ".git").rename(self.root.parent / "detached-index")
@@ -261,7 +296,15 @@ class Generated(unittest.TestCase):
         backend = self.root / "services/backend/.env.local"
         agent = self.root / "services/agent/.env.local"
         backend.write_text("DATABASE_HOST=infra\nDATABASE_USERNAME=first\nDATABASE_PASSWORD='one#=%'\n")
+        from unittest.mock import patch
+        with patch("secrets.token_urlsafe", side_effect=AssertionError("read-only must not generate")):
+            preview = sync(self.root, plan, data)
+        self.assertFalse(agent.exists())
+        self.assertFalse((self.root / ".startup").exists())
+        self.assertFalse(preview["agent"].blocked)
         result = sync(self.root, plan, data, True)
+        for role in data:
+            self.assertEqual(preview[role].events, result[role].events)
         self.assertNotIn("one#=", repr([r.events for r in result.values()]))
         a = contract.parse_env(agent.read_text("utf8"))
         b = contract.parse_env(backend.read_text("utf8"))
@@ -273,6 +316,7 @@ class Generated(unittest.TestCase):
         self.assertNotIn(b["AGENT_BRIDGE_TOKEN"], (agent.parent / ".startup/sync-local.json").read_text())
         agent.write_text(agent.read_text("utf8").replace("first", "conflicting"), encoding="utf8")
         before = agent.read_bytes()
+        self.assertTrue(sync(self.root, plan, data)["agent"].blocked)
         self.assertTrue(sync(self.root, plan, data, True)["agent"].blocked)
         self.assertEqual(before, agent.read_bytes())
         agent.unlink()

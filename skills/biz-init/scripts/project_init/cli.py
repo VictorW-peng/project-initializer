@@ -277,7 +277,7 @@ def main(argv=None):
                 assembly.add(root, args.capability, port, configs, mode, args.agent_entries)
         return 0
     except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
-        if args.command == "env" and not (isinstance(exc, ValueError) and type(exc) is ValueError):
+        if args.command == "env" and not isinstance(exc, environment.GitBoundaryError):
             print("ERROR 私有配置读取或写入失败，请核对编码、权限和同步记录", file=sys.stderr)
         else:
             print(f"ERROR {exc}", file=sys.stderr)

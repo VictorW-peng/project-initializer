@@ -19,6 +19,7 @@ class TwoClones(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-B", CLI, *args], env=self.env, capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf8", "replace"))
         self.assertNotIn(b"fixture-secret", proc.stdout + proc.stderr)
+        return proc.stdout
 
     def test_add_and_pull(self):
         self.env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
@@ -39,6 +40,9 @@ class TwoClones(unittest.TestCase):
                     private = root / "services/backend/.env.local"
                     lines = private.read_text("utf8").splitlines()
                     for k, line in enumerate(lines):
+                        for key in ("DATABASE_HOST", "DATABASE_NAME", "DATABASE_USERNAME"):
+                            if line.startswith(key + "="):
+                                lines[k] = f"{key}=infra{n}"
                         if line.startswith("SERVER_PORT="):
                             lines[k] = f"SERVER_PORT=1670{n}"
                         if line == "# DATABASE_PASSWORD=":
@@ -52,10 +56,15 @@ class TwoClones(unittest.TestCase):
                 git(a, "add", ".")
                 git(a, "commit", "-qm", "add agent")
                 git(b, "pull", "--ff-only")
-                self.run_cli("env", b, "--apply")
+                preview = json.loads(self.run_cli("env", b, "--json"))
+                self.assertIn("shared", {event["status"] for event in preview["changes"]})
+                self.assertFalse((b / "services/agent/.env.local").exists())
+                self.assertEqual(preview, json.loads(self.run_cli("env", b, "--apply", "--json")))
                 for n, root in enumerate((a, b)):
                     backend, agent = [parse_env((root / f"services/{r}/.env.local").read_text("utf8"))
                                       for r in ("backend", "agent")]
+                    for key in ("DATABASE_HOST", "DATABASE_NAME", "DATABASE_USERNAME"):
+                        self.assertEqual(agent[key], f"infra{n}")
                     self.assertEqual(agent["DATABASE_PASSWORD"], f"fixture-secret-{n}#=")
                     self.assertEqual(agent["AGENT_BRIDGE_BASE_URL"], f"http://127.0.0.1:1670{n}")
                     self.assertEqual(agent["AGENT_BRIDGE_TOKEN"], backend["AGENT_BRIDGE_TOKEN"])

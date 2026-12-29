@@ -56,7 +56,9 @@ def guard(root, plan):
     if not (root / ".git").exists() or run("rev-parse", "--show-prefix").strip():
         raise GitBoundaryError("git_root")
     paths = []
+    managed_dirs = set()
     for folder in dict.fromkeys([".", *(p["dir"] for p in plan["components"].values())]):
+        managed_dirs.update(Path(folder) / name for name in (".startup", ".runtime"))
         for name in (".env", ".env.local", ".env.test", ".env.production",
                      ".startup/sync.lock", ".startup/pending.json",
                      *(f".startup/sync-{e}.json" for e in ENVIRONMENTS), ".runtime/receipts.json",
@@ -72,7 +74,9 @@ def guard(root, plan):
         if any(p.casefold() in {".startup", ".runtime"} or
                (p.casefold().startswith(".env") and p != ".env.example") for p in path.parts):
             name = path.as_posix()
-            raise GitBoundaryError("tracked_private", name if name in paths else None)
+            if name not in paths:
+                name = next((d.as_posix() for d in managed_dirs if path.is_relative_to(d)), None)
+            raise GitBoundaryError("tracked_private", name)
     data = b"".join(os.fsencode(p) + b"\0" for p in paths)
     ignored = run("check-ignore", "--no-index", "-z", "--stdin", data=data, codes=(0, 1))
     missing = set(paths) - {os.fsdecode(p) for p in ignored.split(b"\0")}
@@ -187,6 +191,7 @@ class Local:
         self.events = []
         self.blocked = False
         self.edits = {}
+        self.to_generate = set()
         self.state = {"derived": {}, "generated": [], "pending": []}
         self.state_path = checked(root, folder / ".startup" / f"sync-{env}.json")
         self.state_original = read(self.state_path)
@@ -246,7 +251,7 @@ class Local:
             if not applicable(item, self.plan, self.role, self.env, values):
                 continue
             value = values[key]
-            if value is not None and valid_value(item, value):
+            if key in self.to_generate or (value is not None and valid_value(item, value)):
                 continue
             if item["required"] == "optional" and value is None:
                 continue
@@ -269,7 +274,7 @@ def plan_local(root, plan, declarations, env="local", process=None, *, apply=Fal
             ports[role] = stored
     for rec in records.values():
         rec.compare(ports)
-    link(records, plan, prepare=apply and env == "local")
+    link(records, plan, prepare=env == "local", generate=apply)
     for rec in records.values():
         rec.missing()
     return records
@@ -401,7 +406,7 @@ def sync(root, plan, declarations, apply=False, process=None, *, selected=None):
     return records
 
 
-def link(records, plan, *, prepare=False):
+def link(records, plan, *, prepare=False, generate=False):
     """Compare effective inputs before any service action. Only copy persisted local values."""
     def conflict(group, key, reason="conflict"):
         for rec in group:
@@ -440,7 +445,7 @@ def link(records, plan, *, prepare=False):
         share(bridge, "AGENT_BRIDGE_TOKEN")
     if not prepare:
         return
-    common = secrets.token_urlsafe(48)
+    common = None
     for rec in records.values():
         for key, item in rec.items.items():
             rule = item.get("generate")
@@ -449,6 +454,12 @@ def link(records, plan, *, prepare=False):
             if key not in rec.values and key not in rec.process and not rec.blocked:
                 if rule == "bridge" and any(key in r.values and not r.values[key] for r in bridge):
                     continue
+                if not generate:
+                    rec.to_generate.add(key)
+                    rec.report(key, "generate", "同步后按需重启", "local")
+                    continue
+                if rule == "bridge" and common is None:
+                    common = secrets.token_urlsafe(48)
                 rec.put(key, common if rule == "bridge" else secrets.token_urlsafe(48), "generate", "local")
             if rec.values.get(key) and key not in rec.state["generated"]:
                 rec.state["generated"].append(key)
