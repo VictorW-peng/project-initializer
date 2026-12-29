@@ -102,7 +102,7 @@ def compose(plan, env):
             if wiring.get("agent_bridge"):
                 passthrough.add("AGENT_BRIDGE_TOKEN")
                 if role == "agent":
-                    result.append('      AGENT_BRIDGE_BASE_URL: "${AGENT_BRIDGE_BASE_URL:?Set trusted HTTPS backend}"\n')
+                    passthrough.add("AGENT_BRIDGE_BASE_URL")
             result.append(xinjing.compose(plan, role, root=True))
             if xinjing.owner(plan) == role:
                 passthrough.update(set(xinjing.PRIVATE) - {"XJ_PUBLIC_KEY_FILE"})
