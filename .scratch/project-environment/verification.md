@@ -51,3 +51,12 @@ Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_envi
 - 新建纯 React 项目用应用 `b6f49ae`，公开路径 `/tools/`。PS 7 的模块路径传给 Windows PowerShell 5.1 后，安装已完成却找不到 Get-FileHash。隔离模块路径后离线安装通过。首次安装后一次根健康探针失败，受管停止成功。再次启动、同一 PID 复用、检查和停止均通过。首次探针失败原因仍未定位，不放宽身份验证。
 - `54537ce` 的脚本改动和 Git 根目录保护在提交前运行 55 项通过，新增 Git 诊断后针对性复验 12 项通过。两组有重复，不合计为完整套件。未修改已安装 Skill，未推送、发布、迁移存量或操作生产。真实服务已停止，平台负责专库回收。
 - 本仓[开发自审](self-review.md)与平台独立评审分开。
+
+## 初审后固定版本复验
+
+2026-12-29，Windows、Python 3.13.9、Node 24.18.0。初始化器 `41b847b`（含 `f7678ad`、`b4e67e0`），应用 `cfab952`，Agent `df15655`。此轮按[初审编号](review.md#实施方回归记录初审后待独立复审)复验，单列于历史阶段记录之后。
+
+1. 在本轮隔离目录创建两份本地 Git 副本，核对 HEAD 后配置同一份相对来源文件，source_mode 为 local。PROJECT_INIT_SOURCES、PROJECT_INIT_PAIRED_SOURCES、PROJECT_INIT_DEVELOPMENT_SOURCES、PROJECT_INIT_XINJING_SOURCES 均指向该文件。设置 PYTHONPATH 包含 skills/biz-init/scripts 和 tests，TEST_BASH 指向 Git Bash，启用 UTF-8 和禁止字节码缓存。
+2. 执行 `python -B -m unittest discover -s tests -v`，164 项，162 通过、0 失败、0 错误、2 跳过，耗时 1118.211 秒。真实 Git 源覆盖 Java 和 Python 双人克隆、追加、芯境与开发 Compose 生成。更早一次分项试跑期间初始化器脚本发生变动，Python 追加因宿主保护被拒绝，已在本轮固定版本重跑通过。
+3. 跳过项要求无 .git 的公开目录夹具。用应用同一提交 git archive 导出 react-frontend-template，切换 PROJECT_INIT_PAIRED_SOURCES 至目录夹具，运行 `python -B -m unittest test_light.LightDeliveryTests.test_both_proxy_modes_and_shell test_light.LightDeliveryTests.test_modified_proxy_import_is_not_a_slot -v`，两项均通过。
+4. 本轮只使用离线模板、隔离项目、交互与服务替身及本机回环探针。未执行全局安装、生产操作、真实库或 Linux 原生全链路。R09、R10 未覆盖部分保持待验。
