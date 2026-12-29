@@ -189,7 +189,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" add agent --target ../web --age
 
 新建时先采用显式 `--project-id`，其次是有效目标目录名，再由显示名推导。已有项目保留原标识。检查预览中的会话服务、页面、工具和外部依赖。旧项目的数据库归属或迁移记录未知时，先备份并独立评估接管，禁止初始化器替库补历史。
 
-开发者在项目根运行 `.\scripts\dev.ps1 start` 或 `bash scripts/dev.sh start`。克隆后按组件 `startup.json` 补齐三套独立私有环境文件。进程优先，文件其次，最后按环境取声明默认。保持 APP_ENV 与命令一致，APP_ENV_FILE 仅供单服务指定外部文件。两个选择器都不得写入配置。IDE 将工作目录设为组件根，选择相同环境，匹配三项健康身份方可复用。只有受管进程由服务脚本停止。
+开发者在项目根运行 `.\scripts\dev.ps1 start` 或 `bash scripts/dev.sh start`。克隆后按组件 `startup.json` 补齐三套独立私有环境文件。进程优先，文件其次，最后按环境取声明默认。保持 APP_ENV 与命令一致，APP_ENV_FILE 仅供单服务指定外部文件。根脚本的启动范围包括自动加入的依赖，多服务须分别用 BACKEND_APP_ENV_FILE、FRONTEND_APP_ENV_FILE 或 AGENT_APP_ENV_FILE。相对路径从组件目录解析。显式路径不可读即失败，选择器不得写入配置。IDE 将工作目录设为组件根，选择相同环境，匹配三项健康身份方可复用。只有受管进程由服务脚本停止。
 
 有库组合默认 PostgreSQL，同一应用同一环境一个专库和一个应用账号。分开时显式传 `--separate-agent-db`。Python 应用可选 `--database-type oracle` 并按 DBA 要求提供服务名和 schema。仅单进程独立 Agent 可明确选择 `--database-type sqlite` 做本机开发。涉及数据库时，在终端核实 Infra 提供的主机、端口、库名、账号、密码和 TLS 参数。先核准实测目标，登录服务按需开通首管。测试和生产默认 validate，不能自动改为 auto。不得在普通配置中存放首管输入。
 

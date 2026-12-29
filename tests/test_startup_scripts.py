@@ -95,7 +95,7 @@ class GeneratedScripts(ScriptFixture):
     def test_argv_no_secrets_and_admin_input_only_for_owner(self):
         self.generate("java-react", ["agent"])
         os.environ.update(DATABASE_PASSWORD="process-secret", FIRST_ADMIN_FILE="one-use",
-                          OPENAI_API_KEY="agent-only", MAVEN_ARGS="--offline")
+                          OPENAI_API_KEY="agent-only", MAVEN_ARGS="--offline", PSMODULEPATH="other-shell")
         for role in ("agent", "backend", "frontend"):
             rec = self.record(role)
             for action in ("prepare", "start", "status", "install"):
@@ -103,6 +103,7 @@ class GeneratedScripts(ScriptFixture):
                     self.app["invoke"](rec, action)
                 argv = runner.call_args.args[0]
                 env = runner.call_args.kwargs["env"]
+                self.assertNotIn("PSMODULEPATH", env)
                 self.assertNotIn("process-secret", str(argv))
                 self.assertEqual("FIRST_ADMIN_FILE" in env, role == "backend" and action == "prepare")
                 self.assertEqual("DATABASE_PASSWORD" in env, role != "frontend" and action in ("prepare", "start"))
