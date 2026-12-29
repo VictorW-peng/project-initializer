@@ -64,13 +64,13 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
    - 新版启动项目以可信的两版提交为准，仅同步明确受管且未修改的文件。项目自报的例外不能解锁业务区。定制冲突和已发布修订禁止强制覆盖，先核对启动声明并手动合并。
    - 如用户明确选择保守模式保留框架补丁，去掉 `--adopt-template`，再人工处理 `remaining.conflicts`。
 4. **合并区与业务区最小适配**：
-   - 逐项合并 `remaining.merge_files`（依赖清单、`.env.example`/环境占位、容器与宿主接线），严禁改动真实私有 `.env.local`；
+   - 逐项合并 `remaining.merge_files`（依赖清单、`.env.example` 和声明、容器与宿主接线），严禁改动真实私有 `.env.local`；
    - 按 `warnings` 核对外层项目根 `scripts/`、`deploy/` 与初始化文档相对链接/端口说明；
    - 业务保护区（`app/business/**`、`tests/business/**`、`renderers/**` 等）绝不整体覆盖，仅按评估单对受影响接口做最小适配。
 5. **按阶段 1 回归验证清单逐项验收**：
    - 核对依赖声明与配对锁。含聊天入口时检查组件外组合资产和测试宿主依赖变化，保留业务注册与渲染器。错配时停止推进基线，不自动刷新锁。
    - 列明新增必填配置、各域迁移版本、权限、执行时机、备份与回退。由交付方在获准的副本演练，收集脱敏结果。无基线或未知库先独立评估接管。
-   - 由项目方提供核心业务回归、适用组件测试与前端构建结果。Skill 只做离线检查，不安装依赖、不构建、不启动、不访问数据库、不读写私有配置；
+   - 由项目方提供核心业务回归、适用组件测试与前端构建结果。Skill 只做离线检查，不安装依赖、不构建、不启动、不访问数据库、不直接读写私有配置；
    - 运行离线体检：`... doctor "<业务仓>" --json`，确保零 `ERROR`。
 6. **收尾更新元数据**：
    - **仅在全部适用验证通过且为整版对齐（非局部挑拣）时**，先同步合并区中的 `template.json`（如有变更），再调用确定性收尾命令原子更新 `project-manifest.json` 与组件 `application.json` 并自动执行体检：
@@ -86,3 +86,9 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
 - 未经用户在阶段 1 明确选择出口 3，严禁使用 `--adopt-template` 或改动业务源码。
 - 模板源优先级：`--sources` > `PROJECT_INIT_SOURCES` > `~/.project-initializer/sources.json` > `../biz-init/assets/sources.json`。
 - 不修改上游模板仓库；不泄露本机绝对路径、私有配置或凭据；局部同步不得修改 `source_commit`。
+
+保留业务输入、业务迁移、授权和所有已发布修订。核对框架声明与项目化样例后，由 finalize 衔接本机同步，分别报告模板版本和本机待办。依赖同步交给 `biz-update`。
+
+## 本机配置检查
+
+在新版项目根运行 `python -B "<skill_dir>/../biz-init/scripts/cli.py" env . --json`，仅用脱敏结果汇报组件、键名、状态及修复办法。禁止查看私有文件和秘密。旧项目仅体检与比较。新增业务配置同步维护 `startup.json`、`.env.example` 和测试。拉取后的配置及依赖同步见 `biz-update`。

@@ -27,3 +27,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" doctor "<业务仓>" --json
   - 分开报告服务、代理和入口。无聊天入口不要求前端模块或聊天依赖，选择聊天时依赖与锁不符须报错。列明正式鉴别配置和权限待核验、Java 后端启用 `PYTHON_SERVICE_ENABLED` 时的联调核对，以及缺少 `Dockerfile` 的历史模板需提供外部镜像变量。
   - 存量项目报告缺失基线和独立接管风险。体检不证明依赖已安装、数据库可用、能登录或能对话。
   - 明确区分“影响本地运行”与“仅测试/生产部署前补齐”。
+
+## 本机配置检查
+
+在新版项目根运行 `python -B "<skill_dir>/../biz-init/scripts/cli.py" env . --json`，仅用脱敏结果汇报组件、键名、状态及修复办法。禁止查看私有文件和秘密。旧项目仅体检与比较。新增业务配置同步维护 `startup.json`、`.env.example` 和测试。拉取后的配置及依赖同步见 `biz-update`。

@@ -257,8 +257,7 @@ def main(argv=None):
             report = assembly.create(root, manifest, configs, no_commit)
             report.show()
             print(f"INFO 已创建 {root}")
-            print(r"INFO 阅读 README.md 和 docs/STATUS.md，运行 .\scripts\setup.ps1 或 bash scripts/setup.sh，"
-                  "用 check.ps1 或 check.sh 复查。")
+            print(r"INFO 阅读 README.md 和 docs/STATUS.md，运行 .\scripts\dev.ps1 start 或 bash scripts/dev.sh start。")
             print(f"INFO {root_assets.SKILL_HINT}")
         else:
             ports = parse_ports(args.port)

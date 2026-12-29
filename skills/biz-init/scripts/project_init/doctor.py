@@ -10,7 +10,6 @@ from .common import (
 )
 from . import light, startup, xinjing
 from .plan import LIGHT_PREFIX, MANIFEST, is_light, loopback_origins, validate_manifest
-from .root_assets import bridge_environment, bridge_script, component_lines
 from .source import git
 from .standards import LINK, auth_references
 from .frontend import read_package

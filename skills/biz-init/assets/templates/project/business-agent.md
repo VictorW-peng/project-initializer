@@ -4,7 +4,7 @@
 
 ## 第一次运行
 
-1. 复制 [.env.example](../.env.example) 为本地私有的 `.env.local`，填写 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。密钥仅保存在私有配置或运行环境中。
+1. 从项目根运行 `dev start`，本地按 [.env.example](../.env.example) 指引在私有 `.env.local` 中填写 `OPENAI_BASE_URL`、`OPENAI_MODEL` 和 `OPENAI_API_KEY`。密钥仅保存在私有配置或运行环境中。
 2. {startup}
 
 ## 常见修改

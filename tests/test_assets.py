@@ -4,8 +4,13 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from project_init.common import read_text, write_text
-from project_init.plan import project_plan, replan, validate_manifest
-from project_init.root_assets import render
+from project_init.plan import project_plan, replan, validate_manifest, startup_plan
+from project_init.root_assets import render as render_assets
+
+
+def render(root, plan):
+    plan["startup"] = startup_plan(plan)
+    render_assets(root, plan)
 
 
 class RootAssetsTest(unittest.TestCase):
@@ -33,7 +38,7 @@ class RootAssetsTest(unittest.TestCase):
         self.assertIn("127.0.0.1:15014:15014", dev_compose)
         prod_compose = read_text(self.root / "deploy/compose.yaml")
         self.assertNotIn("build:", prod_compose)
-        self.assertIn("${BACKEND_IMAGE}", prod_compose)
+        self.assertIn("${BACKEND_IMAGE:?Set service image}", prod_compose)
         self.assertNotIn("](./AGENTS.md)", read_text(self.root / "AGENTS.md"))
         self.assertIn("(development.md)", read_text(self.root / "docs/README.md"))
 
@@ -56,14 +61,14 @@ class RootAssetsTest(unittest.TestCase):
             with self.subTest(file=file):
                 compose = read_text(self.root / "deploy" / file)
                 self.assertIn('API_PROXY_TARGET: "http://backend:15012"', compose)
-                self.assertIn('AUTH__COOKIE_PATH: "/tools/api"', compose)
-                self.assertNotIn("AUTH_COOKIE_PATH", compose)
+                self.assertIn('AUTH_COOKIE_PATH: "/tools/api"', compose)
+                self.assertNotIn("AUTH__COOKIE_PATH", compose)
                 self.assertNotIn("AGENT_PROXY_TARGET", compose)
                 if file == "compose.yaml":
-                    self.assertIn('AUTH__WEB_ORIGINS: "${AUTH__WEB_ORIGINS', compose)
+                    self.assertIn('AUTH_WEB_ORIGINS:', compose)
         status = read_text(self.root / "docs/STATUS.md")
         for step in ("--scope application", "OPENAPI_SOURCE", "npm run api:sync", "npm run api:check",
-                     "compose.dev.yaml", "AUTH__WEB_ORIGINS"):
+                     "compose.dev.yaml", "AUTH_WEB_ORIGINS"):
             self.assertIn(step, status)
 
     def test_documentation_has_no_skills_side_effects(self):
@@ -108,14 +113,13 @@ class RootAssetsTest(unittest.TestCase):
         prod_compose = read_text(self.root / "deploy/compose.yaml")
         self.assertNotIn("build:", prod_compose)
         for image in ("BACKEND", "FRONTEND", "ALGORITHM", "AGENT"):
-            self.assertIn(f"${{{image}_IMAGE}}", prod_compose)
+            self.assertIn(f"${{{image}_IMAGE:?Set service image}}", prod_compose)
         status = read_text(self.root / "docs/STATUS.md")
         for task in ("AGENT_ID", "AGENT_BRIDGE_TOKEN", "按锁安装"):
             self.assertIn(task, status)
-        for script in ("dev.sh", "dev.ps1"):
-            text = read_text(self.root / "scripts" / script)
-            positions = [text.index(f"'{role}'") for role in ("algorithm", "backend", "agent", "frontend")]
-            self.assertEqual(positions, sorted(positions))
+        text = read_text(self.root / "scripts/startup.py")
+        positions = [text.index(f"'{role}'") for role in ("algorithm", "backend", "agent", "frontend")]
+        self.assertEqual(positions, sorted(positions))
 
         # Frontend + Agent without local backend works cleanly.
         fe_only_root = self.root / "fe-agent"
@@ -124,7 +128,7 @@ class RootAssetsTest(unittest.TestCase):
         render(fe_only_root, fe_plan)
         self.assertIn("AGENT_ID", read_text(fe_only_root / "docs/STATUS.md"))
         self.assertIn('API_PROXY_TARGET: "http://agent:8000"', read_text(fe_only_root / "deploy/compose.dev.yaml"))
-        self.assertNotIn("host.docker.internal", read_text(fe_only_root / "deploy/compose.dev.yaml"))
+        self.assertIn("host.docker.internal", read_text(fe_only_root / "deploy/compose.dev.yaml"))
 
     def test_legacy_coupled_and_top_level_monorepo_compatibility(self):
         plan = project_plan(
@@ -142,8 +146,21 @@ class RootAssetsTest(unittest.TestCase):
         self.assertEqual(expanded["components"]["agent"]["frontend_dir"], "frontend/src/modules/agent")
         self.assertEqual(expanded["components"]["algorithm"]["dir"], "algorithm")
         self.assertEqual(expanded["components"]["algorithm"]["ports"]["http"], 15015)
-        render(self.root, expanded)
-        self.assertTrue((self.root / "deploy/nginx/default.conf").is_file())
-        self.assertIn("(algorithm/AGENTS.md)", read_text(self.root / "AGENTS.md"))
-        self.assertIn("(../algorithm/docs/README.md)", read_text(self.root / "docs/README.md"))
-        self.assertNotIn("npm install", read_text(self.root / "docs/STATUS.md"))
+        with self.assertRaisesRegex(ValueError, "v2"):
+            render_assets(self.root, expanded)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_recovery_guide_and_offline_skills(self):
+        render(self.root, project_plan(self.root, "demo", "java-react"))
+        for name in ("README.md", "AGENTS.md", "docs/STATUS.md"):
+            guide = read_text(self.root / name)
+            self.assertNotRegex(guide, r"scripts[/\\](setup|check|install)\.")
+            self.assertIn("startup.json", guide)
+        self.assertIn("business_inputs", read_text(self.root / "AGENTS.md"))
+        skills = Path(__file__).resolve().parents[1] / "skills"
+        for action in ("init", "add", "update", "upgrade", "doctor"):
+            guide = read_text(skills / f"biz-{action}/SKILL.md")
+            self.assertIn(f"name: biz-{action}", guide)
+            self.assertIn("env ", guide)
+            self.assertIn("--json", guide)
+            self.assertNotIn("setup.ps1", guide)

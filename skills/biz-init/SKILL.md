@@ -73,7 +73,7 @@ python -B "<skill_dir>/scripts/cli.py" new ...
      --frontend react-frontend|none --backend java-backend|python-backend|java-service|python-service|none \
      [--capabilities agent algorithm] [--agent-entry drawer] [--login-mode local|xinjing] [--layout monorepo|flat] \
      [--public-path /tools/] [--port frontend=16010 --port backend=16011 ...] \
-     [--no-commit] [--source-mode git|local] [--sources <path>] --dry-run
+     [--database-type postgresql|oracle|sqlite] [--separate-agent-db] [--no-commit] [--source-mode git|local] [--sources <path>] --dry-run
    ```
 3. 将预览结果整理为清晰的中文确认清单展示给用户，**必须明确列出拉取前的项目来源详情**：
    - 项目名/标识、目标目录、各组件目录与端口、登录负责方、实际网页入口、是否自动初始提交；
@@ -81,6 +81,7 @@ python -B "<skill_dir>/scripts/cli.py" new ...
      - 若为 `git` 模式：逐个列出仓库键（`app`/`agent`）、**完整 Git 地址（`url`）**与**分支（`ref`）**，明确请用户核对 Git 地址无误；
      - 若为 `local` 模式：逐个列出仓库键及**本地目录路径（`local_path`）**（并标明本机目录是否存在）。
    - 核对最终项目标识（显式指定优先，其次有效目标目录名，再按名称推导）、登录负责方、入口、外部资源和工具要求。来源未取回时标明未验证，不能承诺已就绪。
+   - 有库组件默认 PostgreSQL，同库只填一次。分库显式选择。Oracle 仅限支持的后端，SQLite 仅限独立单进程助手本机使用。不要收集数据库凭据。
 4. **获得用户明确确认（含来源与地址无误）后**，去掉 `--dry-run` 执行正式创建。
 
 ### 4. 交付后引导
@@ -88,9 +89,9 @@ python -B "<skill_dir>/scripts/cli.py" new ...
 创建完成后：
 1. 提炼新项目 `docs/STATUS.md` 中的关键待办（数据库准备、私有配置、前端依赖锁、生产镜像与认证接入等）。
 2. 给出新项目根目录的本地运行顺序：
-   - Windows PowerShell：`.\scripts\setup.ps1 local` → `.\scripts\dev.ps1 start local`
-   - Linux / WSL：`bash scripts/setup.sh local` → `bash scripts/dev.sh start local`
-   - 只开发指定服务可追加 `-Services backend,frontend` 或 `--services backend,frontend`。
+   - Windows PowerShell：`.\scripts\dev.ps1 start`
+   - Linux / WSL：`bash scripts/dev.sh start`
+   - 只开发指定服务可追加 `-services backend,frontend` 或 `--services backend,frontend`。
    - 向导仅由开发者在派生项目运行，负责补缺、按锁安装及检查。首次启动按服务提示确认目标和首管，登录与对话分别验收。切勿通过对话收集秘密或打开私有文件。
 3. 提示可选步骤：如需 SDD 工程技能，可在业务仓根目录运行 `$setup-matt-pocock-skills`。
 
@@ -98,3 +99,7 @@ python -B "<skill_dir>/scripts/cli.py" new ...
 
 - 模板源合并顺序：`--sources` > `PROJECT_INIT_SOURCES` > `~/.project-initializer/sources.json` > `<skill_dir>/assets/sources.json`（默认 `git` 模式）。
 - **严禁**修改上游模板仓；**严禁**在初始化阶段安装应用依赖、刷新锁、启动服务或访问数据库；**严禁**将本机绝对路径或私有凭据写入业务项目清单。
+
+## 本机配置检查
+
+在新版项目根运行 `python -B "<skill_dir>/scripts/cli.py" env . --json`，仅用脱敏结果汇报组件、键名、状态及修复办法。禁止查看私有文件和秘密。旧项目仅体检与比较。新增业务配置同步维护 `startup.json`、`.env.example` 和测试。拉取后的配置及依赖同步见 `biz-update`。

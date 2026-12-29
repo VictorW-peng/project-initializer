@@ -8,19 +8,22 @@
 
 ## 本地开发
 
-打开项目根目录，按下表检查本机环境。按[集成待办](docs/STATUS.md)和[组件指南](docs/README.md)准备工具链、配置和外部依赖。首次运行或依赖变化时执行安装，Windows 和 Linux 各自安装。
+安装 Git、Python 3.13.x 和[组件工具链](docs/README.md)。首次克隆和日常开发使用同一入口。先核对[首次启动清单](docs/STATUS.md)，在当前终端按提示补齐外部信息。Windows 和 Linux 各自按锁安装依赖。
 
 | 操作 | Windows PowerShell | Linux / WSL |
 | --- | --- | --- |
-| 检查本机环境 | `.\scripts\check.ps1` | `bash scripts/check.sh` |
-| 安装依赖 | `.\scripts\install.ps1` | `bash scripts/install.sh` |
-| 启动 | `.\scripts\dev.ps1 start local` | `bash scripts/dev.sh start local` |
+| 启动 | `.\scripts\dev.ps1 start` | `bash scripts/dev.sh start` |
 | 查看状态 | `.\scripts\dev.ps1 status` | `bash scripts/dev.sh status` |
 | 停止 | `.\scripts\dev.ps1 stop` | `bash scripts/dev.sh stop` |
+| 重启 | `.\scripts\dev.ps1 restart` | `bash scripts/dev.sh restart` |
+| 查看日志 | `.\scripts\dev.ps1 logs` | `bash scripts/dev.sh logs` |
+| 离线检查 | `.\scripts\dev.ps1 check` | `bash scripts/dev.sh check` |
+| 同步本机配置及依赖 | `.\scripts\dev.ps1 update` | `bash scripts/dev.sh update` |
+| 帮助 | `.\scripts\dev.ps1 help` | `bash scripts/dev.sh help` |
 
-默认操作全部组件。仅操作指定组件时，在任一命令末尾追加 `-Services {subset}`（PowerShell）或 `--services {subset}`（Bash）。角色名见上表。启动时可将 `local` 替换为 `test`，停止时按启动顺序的逆序调用各组件的原生入口。
+默认 local。测试时显式传 `start test`，预先提供测试配置。按需追加 `-services {subset}` 或 `--services {subset}`。启动会检查必要依赖。短动作可加 `-json` 或 `--json`，交互启动请省略。日志按 Ctrl+C 退出，不会停止服务。IDE 实例需要项目、环境和模板身份均匹配才可复用，请在原 IDE 中停止。
 
-检查中 `WARN` 表示待准备，`NOT CHECKED` 表示仍需按组件指南核对。启动中断后查看已完成项，按需停止或重试。状态查询中 `Accessible` 表示本机入口可访问，`Not ready` 表示尚未就绪，`Stopped` 表示组件确认已停止，`Unknown` 表示无法确认。HTTP 响应不能证明进程归属或业务可用。
+每个组件以 `startup.json` 和 `.env.example` 说明配置。只在本机填写私有文件，不要贴到对话中。更新会保留手工值，冲突时先在本机核实再重试。登录、权限、模型配置和实际对话应分别验证。代码同步后可直接启动，或用 `update` 单独补齐配置及锁定依赖。已经运行的服务若需刷新，请按提示重启。
 {entry}
 ## 修改与验证
 
@@ -30,4 +33,4 @@
 
 ## 部署
 
-本机开发使用上面的原生脚本。部署前请先核对[集成待办](docs/STATUS.md)中的镜像限制和运行配置。[开发编排](deploy/compose.dev.yaml)与[生产编排](deploy/compose.yaml)分别提供，端口默认只绑定宿主机回环地址。
+本机开发使用上面的原生脚本。请阅读[部署指南](deploy/README.md)，核对[集成待办](docs/STATUS.md)中的镜像限制和运行配置。[开发编排](deploy/compose.dev.yaml)与[生产编排](deploy/compose.yaml)分别提供，端口默认只绑定宿主机回环地址。

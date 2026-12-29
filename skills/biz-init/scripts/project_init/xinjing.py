@@ -30,18 +30,6 @@ def compose(manifest, role, *, root=False):
     return "".join(f'      {key}: "{value}"\n' for key, value in settings.items())
 
 
-def script(manifest, section, extension):
-    role = owner(manifest)
-    if not role:
-        return ""
-
-    def names(keys):
-        return ", ".join(map(repr, keys)) if extension == "ps1" else " ".join(keys)
-
-    text = read_text(resource(f"templates/scripts/login-{section}.{extension}"))
-    return text.replace("@OWNER@", role).replace("@REQUIRED@", names(REQUIRED)).rstrip() + "\n"
-
-
 def notes(manifest):
     role = owner(manifest)
     if not role:
@@ -52,7 +40,7 @@ def notes(manifest):
 
 - `{entry}` 由 `{role}` 核验。使用根 scripts/dev 或 deploy/compose，向会话服务注入
   `{', '.join(REQUIRED)}`。容器通过部署覆盖文件把验签公钥只读挂载到 XJ_PUBLIC_KEY_FILE
-  指向的容器路径。不得提交文件或把请求参数写入日志。轻量 .env.example 保持原始关闭示例。
+  指向的容器路径。不得提交文件或把请求参数写入日志。仅配置当前会话负责方。
 - deploy/compose.dev.yaml 只读挂载 {DEV_CONFIG}，保留 production 构建和空默认权限，
   仅为 local 会话服务显示本地登录。生产编排不使用这个文件。
 - AUTH_LOGIN_MODE=xinjing。XJ_ENTRY_ENABLED 默认 true，缺配置服务应拒启。显式 false
