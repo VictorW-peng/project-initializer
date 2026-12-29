@@ -145,6 +145,19 @@ class GeneratedScripts(ScriptFixture):
         with self.assertRaises(ValueError):
             self.command("check", "algorithm")
 
+    def test_nonsecret_receipt_cannot_hide_removed_dependencies(self):
+        self.generate("react-frontend")
+        rec = self.record("frontend")
+        folder = self.folders["frontend"] / "node_modules"
+        marker = folder / (".windows-dependencies.json" if os.name == "nt" else ".linux-dependencies")
+        write_text(marker, "installed")
+        write_text(folder / "vite/bin/vite.js", "fixture")
+        with patch.dict(self.app, {"invoke": lambda *_: (0, "")}):
+            self.assertEqual(self.app["install"](rec, False), "installed")
+            self.assertEqual(self.app["install"](rec, True), "installed")
+            marker.unlink()
+            self.assertEqual(self.app["install"](rec, True), "install_required")
+
     def test_sqlite_is_local_only(self):
         self.generate("none", ["agent"], database="sqlite")
         data = read_json(self.folders["agent"] / "startup.json")

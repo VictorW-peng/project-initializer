@@ -272,7 +272,11 @@ def receipt(rec):
     }
     family = rec.data["template"].split("-")[0]
     digest = sha256()
-    digest.update(encode(rec.data["tools"]))
+    digest.update(encode([WINDOWS, rec.data["tools"]]))
+    if family == "react":
+        digest.update(read(checked(folder, ".npmrc")) or b"")
+    elif family == "java":
+        digest.update(read(checked(folder, ".mvn/maven-settings.xml")) or b"")
     for name in files["python" if family == "agent" else family]:
         content = read(checked(folder, name))
         if not content:
@@ -294,6 +298,22 @@ def inputs(rec):
     return digest.hexdigest()
 
 
+def dependencies_present(rec):
+    folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
+    template = rec.data["template"]
+    if template == "react-frontend":
+        modules = checked(folder, "node_modules")
+        marker = ".windows-dependencies.json" if WINDOWS else ".linux-dependencies"
+        return checked(modules, marker).is_file() and checked(modules, "vite/bin/vite.js").is_file()
+    if template == "java-backend":
+        return checked(folder, ".runtime/windows/maven-inputs" if WINDOWS else ".runtime/maven-inputs").is_file()
+    if template.startswith("python-") or template == "agent":
+        name = ".venv-windows" if WINDOWS and template != "agent" else ".venv"
+        venv = Path(os.environ.get("SERVICE_VENV", folder / name)) if template == "python-service" else folder / name
+        return (venv / ("Scripts/python.exe" if WINDOWS else "bin/python")).is_file()
+    return True
+
+
 def install(rec, check):
     key = receipt(rec)
     if not key:
@@ -301,7 +321,7 @@ def install(rec, check):
     path = runtime(rec, "dependencies")
     previous = read(path)
     current = encode(key)
-    if previous == current:
+    if previous == current and dependencies_present(rec):
         return "installed"
     if check:
         return "install_required"

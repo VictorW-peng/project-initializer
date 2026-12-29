@@ -26,6 +26,23 @@ class StartupV2(unittest.TestCase):
         original = fixture('startup.example')
         self.assertEqual(original, contract.parse(json.dumps(original), 'python-service', schema()))
 
+    def test_controlled_slots_and_actions_cannot_be_replaced(self):
+        for mutation in ("derive", "action", "business", "generation"):
+            doc = fixture("startup.example")
+            if mutation == "derive":
+                doc["inputs"][0].pop("derive")
+            elif mutation == "action":
+                doc["actions"].remove("status")
+            else:
+                reserved = fixture("inputs.example")[10]
+                if mutation == "business":
+                    doc["business_inputs"].append(reserved)
+                else:
+                    reserved.pop("generate")
+                    doc["inputs"].append(reserved)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                contract.parse(json.dumps(doc), "python-service", schema())
+
     def test_shared_loading_examples(self):
         cases = fixture('env.cases')
         for case in cases['valid']:
@@ -337,6 +354,8 @@ class Generated(unittest.TestCase):
     def test_update_installs_by_lock_and_reports_independent_failures(self):
         for ext, body in {
             "ps1": '''if ($args[0] -eq "install") {
+    New-Item -Force -ItemType Directory .venv-windows/Scripts | Out-Null
+    "python" > .venv-windows/Scripts/python.exe
     "install" >> calls
     "private-test-value"
     if ($PWD.Path.EndsWith("algorithm")) { exit 1 }
@@ -345,6 +364,8 @@ class Generated(unittest.TestCase):
 "Service is stopped."
 ''',
             "sh": '''if [ "$1" = install ]; then
+  mkdir -p .venv/bin
+  touch .venv/bin/python
   echo install >> calls
   echo private-test-value
   case "$PWD" in */algorithm) exit 1 ;; esac
