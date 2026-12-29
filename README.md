@@ -13,25 +13,31 @@
 
 ## 安装与更新
 
-将 [skills/](skills/) 下的 4 个 `biz-*` 目录并列复制到（或软链/目录联接到）Coding Agent 的全局 skills 目录（如 `~/.agents/skills/`）即可，**无需 `pip install`**：
+推荐直接**对话自动安装/更新**：克隆本仓库后，用 Coding Agent 打开本仓库根目录，发送“安装本仓库的 skills”或“拉取最新变更并更新本机 skills”，Agent 会按 [AGENTS.md](AGENTS.md) 自动执行 `git pull --ff-only`，并将 [skills/](skills/) 下的 4 个 `biz-*` 目录删旧拷新到 `~/.agents/skills/`（**无需 `pip install`**）。
+
+也可在本仓库根目录手动执行以下命令完成安装或更新：
 
 ```powershell
-# Windows PowerShell（目录联接示例，后续 git pull 即自动更新）
-$repo = "<本仓库绝对路径>"
+# Windows PowerShell
+git pull --ff-only
+New-Item -ItemType Directory -Force -Path "$HOME\.agents\skills" | Out-Null
 foreach ($name in 'biz-init','biz-add','biz-upgrade','biz-doctor') {
-  New-Item -ItemType Junction -Path "$HOME\.agents\skills\$name" -Target "$repo\skills\$name"
+  if (Test-Path "$HOME\.agents\skills\$name") { Remove-Item -Recurse -Force "$HOME\.agents\skills\$name" }
+  Copy-Item -Recurse "$PWD\skills\$name" "$HOME\.agents\skills\$name"
 }
 ```
 
 ```sh
-# Linux / macOS / WSL（软链示例）
-repo="<本仓库绝对路径>"
+# Linux / macOS / WSL
+git pull --ff-only
+mkdir -p "$HOME/.agents/skills"
 for name in biz-init biz-add biz-upgrade biz-doctor; do
-  ln -s "$repo/skills/$name" "$HOME/.agents/skills/$name"
+  rm -rf "$HOME/.agents/skills/$name"
+  cp -R "skills/$name" "$HOME/.agents/skills/$name"
 done
 ```
 
-> `biz-add`、`biz-upgrade`、`biz-doctor` 复用同级 `../biz-init/scripts/cli.py`，因此 4 个目录需安装在同一 skills 根目录下。电脑需要 Python 3.13.x 和 Git。
+> `biz-add`、`biz-upgrade`、`biz-doctor` 复用同级 `../biz-init/scripts/cli.py`，因此 4 个目录需成套安装在 `~/.agents/skills/` 下。电脑需要 Python 3.13.x 和 Git。
 
 ## 日常使用
 
