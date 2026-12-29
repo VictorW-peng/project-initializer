@@ -364,6 +364,26 @@ class Generated(unittest.TestCase):
         self.assertIn(b"# REQUEST_TAG=", local.read_bytes())
         self.assertIn(b"BIZ_LABEL='mine#1'", local.read_bytes())
 
+    def test_finalize_reports_committed_metadata_on_local_conflict(self):
+        folder = self.new()
+        local = folder / ".env.local"
+        original = local.read_bytes() + b"\nBIZ_TITLE=never-log-this\nBIZ_LABEL=custom\n"
+        local.write_bytes(original)
+        (self.tpl / "README.md").write_text("updated template")
+        self.commit_source()
+        sha = git(self.src, "rev-parse", "HEAD").strip()
+        args = ["backend", "--target", self.root, "--sources", self.sources]
+        self.call("template-sync", *args, "--to", sha)
+        output = self.call("template-finalize", *args, "--commit", sha, code=1)
+        self.assertNotIn("never-log-this", output)
+        self.assertEqual(json.loads((self.root / "project-manifest.json").read_bytes())
+                         ["components"]["backend"]["source_commit"], sha)
+        result = json.loads(output)
+        self.assertEqual(result["commit"], sha)
+        self.assertTrue(result["doctor"]["ok"])
+        self.assertIn("rename_conflict", {e["status"] for e in result["local_changes"]})
+        self.assertEqual(local.read_bytes(), original)
+
     def test_development_compose_and_production_isolation(self):
         folder = self.new()
         dev = (folder / "deploy/compose.dev.yaml").read_text("utf8")

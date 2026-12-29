@@ -244,7 +244,7 @@ def main(argv=None):
                 verified_resolution=args.verified_resolution,
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
-            return 0
+            return int("local_error" in result)
         if args.command == "new":
             root, manifest, configs, no_commit, interactive = options(args)
             if args.dry_run or interactive:

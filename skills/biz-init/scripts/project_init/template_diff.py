@@ -800,12 +800,16 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
             path.write_bytes(original)
         raise
 
-    return {
+    result = {
         "dry_run": False,
         "role": role,
         "commit": normalized_commit,
         "updated_files": updated_files,
         "source": repo_record,
         "doctor": report.to_dict(),
-        "local_changes": startup.synchronize(target, new_manifest),
     }
+    try:
+        result["local_changes"] = startup.synchronize(target, new_manifest)
+    except startup.LocalSyncError as exc:
+        result.update(local_changes=exc.changes, local_error=str(exc))
+    return result
