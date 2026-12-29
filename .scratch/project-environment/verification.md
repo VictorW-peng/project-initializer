@@ -60,3 +60,12 @@ Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_envi
 2. 执行 `python -B -m unittest discover -s tests -v`，164 项，162 通过、0 失败、0 错误、2 跳过，耗时 1118.211 秒。真实 Git 源覆盖 Java 和 Python 双人克隆、追加、芯境与开发 Compose 生成。更早一次分项试跑期间初始化器脚本发生变动，Python 追加因宿主保护被拒绝，已在本轮固定版本重跑通过。
 3. 跳过项要求无 .git 的公开目录夹具。用应用同一提交 git archive 导出 react-frontend-template，切换 PROJECT_INIT_PAIRED_SOURCES 至目录夹具，运行 `python -B -m unittest test_light.LightDeliveryTests.test_both_proxy_modes_and_shell test_light.LightDeliveryTests.test_modified_proxy_import_is_not_a_slot -v`，两项均通过。
 4. 本轮只使用离线模板、隔离项目、交互与服务替身及本机回环探针。未执行全局安装、生产操作、真实库或 Linux 原生全链路。R09、R10 未覆盖部分保持待验。
+
+## 二轮后 R04 局部交互复验
+
+2026-12-29，Windows、Python 3.13.9，初始化器 `be0782c`。保留 [Carbon 二轮评审](review.md) 原文。以下是实施方离线复验，独立增量复审由平台另行安排。
+
+- 在 `2c18f1c` 先用 `startup.local(..., apply=True)` 预置双端配置，再以交互替身选择 backend 和 frontend。输入非默认主机触发 shared configuration conflict，只输入密码则后续全量检查报告 Agent 缺 DATABASE_PASSWORD。另复现未选端部分文件缺少基线时，若把未写入的生成项标记为已建立，会误报密钥丢失。
+- 修复后 `test_startup_scripts.SharedTerminal` 八项通过。校验五项连接建议可替换、仅填密码、已有密码复用、进程值不落盘、同值手改保留、分库隔离、冲突和单边显式空值零写入、局部文件的记录与实际写入一致。检查未选服务没有被调用，输出及记录不含测试口令。已有端口联动、空克隆基线与无派生账号单问用例继续通过。
+- 真实导出使用本地 Git 固定应用 `1fc0f36` 和 Agent `df15655`，仅文件协议。分别新建 java-react 和 python-react 带 Agent 的 `/tools/` 项目，验证新建后改连接、克隆后执行 `env --apply --json` 再只填口令、空克隆首次录入三种起点。通过生成项目的 `scripts/startup.py` 运行交互 start，选 backend、frontend，随即全量 check。六组均只询问一次密码，双端同步、启动范围、待填记录及检查结果均符合预期。工具检查、安装、终端输入、进程状态和服务动作使用替身，未启动真实应用服务或连接数据库。
+- 相关离线回归 `python -B -m unittest test_environment test_startup_scripts test_runtime_scripts test_startup_cli test_startup_contract test_environment_compose test_assets test_python_version test_lock_sync test_cli.IntegrationTests.test_agent_services test_template_diff -v` 共 85 项通过，0 跳过，包含上述八项。PYTHONPATH 包含 skills/biz-init/scripts 与 tests，TEST_BASH 指向 Git Bash，PROJECT_INIT_SOURCES 和 PROJECT_INIT_PAIRED_SOURCES 使用平台相对来源配置，执行时应用和 Agent 的 HEAD 分别为 `7ddcabd` 和 `97db061`。本轮按变更范围运行，未重跑完整矩阵，不改变 R07–R10 边界。
