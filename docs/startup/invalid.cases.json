@@ -1,0 +1,94 @@
+[
+  {
+    "path": [
+      "schema_version"
+    ],
+    "value": 1
+  },
+  {
+    "path": [
+      "business_inputs",
+      0,
+      "key"
+    ],
+    "value": "SERVER_PORT"
+  },
+  {
+    "path": [
+      "business_inputs",
+      0,
+      "renamed_from"
+    ],
+    "value": "SERVER_HOST"
+  },
+  {
+    "path": [
+      "inputs",
+      0,
+      "key"
+    ],
+    "value": "APP_ENV"
+  },
+  {
+    "path": [
+      "inputs",
+      1,
+      "derive"
+    ],
+    "value": "agent_id"
+  },
+  {
+    "path": [
+      "inputs",
+      0,
+      "sources",
+      "native"
+    ],
+    "value": [
+      "process"
+    ]
+  },
+  {
+    "path": [
+      "inputs",
+      2,
+      "sources",
+      "compose"
+    ],
+    "value": [
+      "private"
+    ]
+  },
+  {
+    "path": [
+      "inputs",
+      3,
+      "defaults",
+      "production"
+    ],
+    "value": "0"
+  },
+  {
+    "path": [
+      "inputs",
+      3,
+      "sensitive"
+    ],
+    "value": true
+  },
+  {
+    "path": [
+      "actions",
+      1
+    ],
+    "value": "exec"
+  },
+  {
+    "path": [
+      "business_inputs",
+      0,
+      "key"
+    ],
+    "value": "DATABASE_MIGRATION_CREDENTIAL_FILE"
+  }
+]

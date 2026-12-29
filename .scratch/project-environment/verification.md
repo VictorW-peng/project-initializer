@@ -4,7 +4,7 @@
 
 ## 01
 
-待验。
+Python 3.13.9，test_environment 和 test_startup_contract。先复现 v1 拒绝 v2 正例及缺少环境解析器，再通过声明、加载与文档副本测试。模板端实际加载待联验。
 
 ## 02
 

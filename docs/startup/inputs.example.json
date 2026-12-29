@@ -1,0 +1,388 @@
+[
+  {
+    "key": "DATABASE_TYPE",
+    "kind": "enum",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {},
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "数据库类型",
+    "remedy": "核对当前环境的 DATABASE_TYPE",
+    "defaults": {
+      "local": "postgresql",
+      "test": "postgresql",
+      "production": "postgresql"
+    },
+    "empty_allowed": false,
+    "choices": [
+      "postgresql"
+    ],
+    "derive": "database_type"
+  },
+  {
+    "key": "DATABASE_HOST",
+    "kind": "string",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "数据库主机",
+    "remedy": "核对当前环境的 DATABASE_HOST",
+    "defaults": {
+      "local": "127.0.0.1"
+    },
+    "empty_allowed": false
+  },
+  {
+    "key": "DATABASE_PORT",
+    "kind": "port",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "数据库端口",
+    "remedy": "核对当前环境的 DATABASE_PORT",
+    "defaults": {
+      "local": "5432"
+    },
+    "empty_allowed": false
+  },
+  {
+    "key": "DATABASE_NAME",
+    "kind": "string",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "数据库名",
+    "remedy": "核对当前环境的 DATABASE_NAME",
+    "defaults": {},
+    "empty_allowed": false,
+    "derive": "database_name"
+  },
+  {
+    "key": "DATABASE_USERNAME",
+    "kind": "string",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "应用账号",
+    "remedy": "核对当前环境的 DATABASE_USERNAME",
+    "defaults": {},
+    "empty_allowed": false
+  },
+  {
+    "key": "DATABASE_PASSWORD",
+    "kind": "secret",
+    "sensitive": true,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "数据库口令",
+    "remedy": "核对当前环境的 DATABASE_PASSWORD",
+    "defaults": {},
+    "empty_allowed": false
+  },
+  {
+    "key": "DATABASE_SSL_MODE",
+    "kind": "enum",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "TLS 模式",
+    "remedy": "核对当前环境的 DATABASE_SSL_MODE",
+    "defaults": {
+      "local": "prefer"
+    },
+    "empty_allowed": false,
+    "choices": [
+      "disable",
+      "prefer",
+      "require",
+      "verify-ca",
+      "verify-full"
+    ]
+  },
+  {
+    "key": "DATABASE_TARGET_FILE",
+    "kind": "file",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "目标批准文件",
+    "remedy": "核对当前环境的 DATABASE_TARGET_FILE",
+    "defaults": {},
+    "empty_allowed": false,
+    "derive": "target_file"
+  },
+  {
+    "key": "DATABASE_MIGRATION_MODE",
+    "kind": "enum",
+    "sensitive": false,
+    "scope": "runtime",
+    "when": {
+      "storage": [
+        "postgresql"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "迁移模式",
+    "remedy": "核对当前环境的 DATABASE_MIGRATION_MODE",
+    "defaults": {
+      "local": "auto",
+      "test": "validate",
+      "production": "validate"
+    },
+    "empty_allowed": false,
+    "choices": [
+      "auto",
+      "validate",
+      "disabled"
+    ]
+  },
+  {
+    "key": "TOKEN_SECRET",
+    "kind": "secret",
+    "sensitive": true,
+    "scope": "runtime",
+    "when": {},
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "本地签名密钥",
+    "remedy": "核对当前环境的 TOKEN_SECRET",
+    "defaults": {},
+    "empty_allowed": false,
+    "generate": "token"
+  },
+  {
+    "key": "AGENT_BRIDGE_TOKEN",
+    "kind": "secret",
+    "sensitive": true,
+    "scope": "runtime",
+    "when": {
+      "bridge": [
+        "true"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "process",
+        "environment_private"
+      ],
+      "compose": [
+        "process",
+        "environment_private"
+      ],
+      "deployment": [
+        "process",
+        "environment_private"
+      ]
+    },
+    "purpose": "同项目桥接密钥",
+    "remedy": "核对当前环境的 AGENT_BRIDGE_TOKEN",
+    "defaults": {},
+    "empty_allowed": false,
+    "generate": "bridge"
+  },
+  {
+    "key": "FIRST_ADMIN_FILE",
+    "kind": "file",
+    "sensitive": true,
+    "scope": "first_admin",
+    "when": {
+      "action": [
+        "admin-init"
+      ]
+    },
+    "required": "blocking",
+    "sources": {
+      "native": [
+        "admin_tty",
+        "admin_file"
+      ],
+      "compose": [
+        "admin_tty",
+        "admin_file"
+      ],
+      "deployment": [
+        "admin_tty",
+        "admin_file"
+      ]
+    },
+    "purpose": "一次性首管输入",
+    "remedy": "核对当前环境的 FIRST_ADMIN_FILE",
+    "defaults": {},
+    "empty_allowed": false
+  }
+]

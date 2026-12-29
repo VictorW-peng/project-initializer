@@ -3,7 +3,7 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "const": 1
+      "const": 2
     },
     "template": {
       "enum": [
@@ -104,7 +104,6 @@
             "enum": [
               "public",
               "runtime",
-              "migration",
               "first_admin"
             ]
           },
@@ -239,14 +238,8 @@
                   "enum": [
                     "process",
                     "environment_private",
-                    "private",
-                    "public",
-                    "container_process",
-                    "container_private",
-                    "runtime_injection",
-                    "migration_file",
-                    "admin_file",
-                    "admin_tty"
+                    "admin_tty",
+                    "admin_file"
                   ]
                 },
                 "uniqueItems": true,
@@ -258,14 +251,8 @@
                   "enum": [
                     "process",
                     "environment_private",
-                    "private",
-                    "public",
-                    "container_process",
-                    "container_private",
-                    "runtime_injection",
-                    "migration_file",
-                    "admin_file",
-                    "admin_tty"
+                    "admin_tty",
+                    "admin_file"
                   ]
                 },
                 "uniqueItems": true,
@@ -277,21 +264,19 @@
                   "enum": [
                     "process",
                     "environment_private",
-                    "private",
-                    "public",
-                    "container_process",
-                    "container_private",
-                    "runtime_injection",
-                    "migration_file",
-                    "admin_file",
-                    "admin_tty"
+                    "admin_tty",
+                    "admin_file"
                   ]
                 },
                 "uniqueItems": true,
                 "minItems": 1
               }
             },
-            "required": [],
+            "required": [
+              "native",
+              "compose",
+              "deployment"
+            ],
             "additionalProperties": false
           },
           "purpose": {
@@ -324,6 +309,59 @@
               "token",
               "bridge"
             ]
+          },
+          "defaults": {
+            "type": "object",
+            "properties": {
+              "local": {
+                "type": "string"
+              },
+              "test": {
+                "type": "string"
+              },
+              "production": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "empty_allowed": {
+            "type": "boolean"
+          },
+          "renamed_from": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "derive": {
+            "enum": [
+              "project_id",
+              "service_name",
+              "server_port",
+              "public_path",
+              "database_name",
+              "agent_id",
+              "web_origins",
+              "cookie_path",
+              "bridge_base_url",
+              "bridge_cookie",
+              "bridge_enabled",
+              "light_enabled",
+              "agent_auth",
+              "agent_prefix",
+              "api_proxy",
+              "agent_proxy",
+              "login_mode",
+              "cache_prefix",
+              "metrics_namespace",
+              "target_file",
+              "database_type",
+              "database_user"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -335,7 +373,9 @@
           "required",
           "sources",
           "purpose",
-          "remedy"
+          "remedy",
+          "defaults",
+          "empty_allowed"
         ],
         "additionalProperties": false
       },
@@ -497,6 +537,9 @@
         "business_roots"
       ],
       "additionalProperties": false
+    },
+    "business_inputs": {
+      "$ref": "#/properties/inputs"
     }
   },
   "required": [
@@ -508,7 +551,8 @@
     "inputs",
     "identity",
     "database",
-    "upgrade"
+    "upgrade",
+    "business_inputs"
   ],
   "additionalProperties": false
 }

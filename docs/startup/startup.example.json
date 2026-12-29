@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "template": "python-service",
   "profile": "service",
   "tools": [
@@ -18,7 +18,152 @@
     "stop",
     "status"
   ],
-  "inputs": [],
+  "inputs": [
+    {
+      "key": "PROJECT_ID",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "项目标识",
+      "remedy": "核对当前环境的 PROJECT_ID",
+      "defaults": {
+        "local": "quality-hub"
+      },
+      "empty_allowed": false,
+      "derive": "project_id"
+    },
+    {
+      "key": "APP_NAME",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "应用名称",
+      "remedy": "核对当前环境的 APP_NAME",
+      "defaults": {
+        "local": "quality-hub-backend"
+      },
+      "empty_allowed": false,
+      "derive": "service_name"
+    },
+    {
+      "key": "SERVER_HOST",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "监听主机",
+      "remedy": "核对当前环境的 SERVER_HOST",
+      "defaults": {
+        "local": "127.0.0.1"
+      },
+      "empty_allowed": false
+    },
+    {
+      "key": "SERVER_PORT",
+      "kind": "port",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "blocking",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "服务端口",
+      "remedy": "核对当前环境的 SERVER_PORT",
+      "defaults": {
+        "local": "15014"
+      },
+      "empty_allowed": false,
+      "derive": "server_port"
+    }
+  ],
+  "business_inputs": [
+    {
+      "key": "BIZ_LABEL",
+      "kind": "string",
+      "sensitive": false,
+      "scope": "runtime",
+      "when": {},
+      "required": "optional",
+      "sources": {
+        "native": [
+          "process",
+          "environment_private"
+        ],
+        "compose": [
+          "process",
+          "environment_private"
+        ],
+        "deployment": [
+          "process",
+          "environment_private"
+        ]
+      },
+      "purpose": "业务标签",
+      "remedy": "核对当前环境的 BIZ_LABEL",
+      "defaults": {},
+      "empty_allowed": true,
+      "renamed_from": "BIZ_TITLE"
+    }
+  ],
   "identity": [],
   "database": null,
   "upgrade": {

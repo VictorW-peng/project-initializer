@@ -6,9 +6,32 @@ import re
 
 PROFILES = {"java-backend": "application", "python-backend": "application", "agent": "agent",
             "react-frontend": "frontend", "java-service": "service", "python-service": "service"}
-SOURCE_ORDER = {"native": ["process", "environment_private", "private", "public"],
-                "compose": ["container_process", "container_private", "environment_private", "private", "public"],
-                "deployment": ["runtime_injection"]}
+DERIVE = {
+    "PROJECT_ID": "project_id",
+    "APP_NAME": "service_name",
+    "SERVER_PORT": "server_port",
+    "PUBLIC_PATH": "public_path",
+    "DATABASE_NAME": "database_name",
+    "AGENT_ID": "agent_id",
+    "AGENT_BRIDGE_APP_ID": "agent_id",
+    "AUTH_WEB_ORIGINS": "web_origins",
+    "AUTH_COOKIE_PATH": "cookie_path",
+    "AGENT_BRIDGE_BASE_URL": "bridge_base_url",
+    "AGENT_BRIDGE_COOKIE_NAME": "bridge_cookie",
+    "AGENT_BRIDGE_ENABLED": "bridge_enabled",
+    "AGENT_LIGHT_ENABLED": "light_enabled",
+    "AGENT_AUTH_MODE": "agent_auth",
+    "AGENT_API_PREFIX": "agent_prefix",
+    "API_PROXY_TARGET": "api_proxy",
+    "AGENT_PROXY_TARGET": "agent_proxy",
+    "AUTH_LOGIN_MODE": "login_mode",
+    "REDIS_KEY_PREFIX": "cache_prefix",
+    "CACHE_KEY_PREFIX": "cache_prefix",
+    "OBSERVABILITY_METRICS_NAMESPACE": "metrics_namespace",
+    "DATABASE_TARGET_FILE": "target_file",
+    "DATABASE_TYPE": "database_type",
+    "DATABASE_USERNAME": "database_user"
+}
 MODEL = {"OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_API_KEY"}
 
 
@@ -29,8 +52,7 @@ def relative(path):
 
 def public_identity(path, template):
     if path.startswith(".env"):
-        return path == ".env.example" if template == "agent" else path in {
-            ".env.local", ".env.test", ".env.production"}
+        return False
     return path in {
         "app-server/src/main/resources/application.yml",
         "app-server/src/main/resources/application-local.yml",
@@ -44,7 +66,7 @@ def public_identity(path, template):
 
 
 def validate_shape(value, rule, field="startup.json"):
-    """Validate only the keywords used by our fixed, bundled v1 schema."""
+    """Validate only the keywords used by our fixed, bundled v2 schema."""
     if "anyOf" in rule:
         if value is not None:
             validate_shape(value, rule["anyOf"][1], field)
@@ -75,14 +97,17 @@ def validate_shape(value, rule, field="startup.json"):
                 raise ValueError(field + " duplicate")
             seen.add(record)
     elif kind == "string":
-        if not value.strip() or not value.isprintable() or not re.fullmatch(rule.get("pattern", ".+"), value):
+        if not value.isprintable() or (rule.get("minLength") and not value.strip()) or not re.fullmatch(rule.get("pattern", ".*"), value):
             raise ValueError(field)
 
 
 def parse(text, template, schema):
     try:
         data = json.loads(text, object_pairs_hook=unique)
-        validate_shape(data, schema)
+        if type(data) is not dict or data.get("schema_version") != 2:
+            raise ValueError("需要 v2 模板与匹配的初始化器")
+        props = schema["properties"]
+        validate_shape(data, {**schema, "properties": {**props, "business_inputs": props["inputs"]}})
         if data["template"] != template or data["profile"] != PROFILES[template]:
             raise ValueError("template/profile")
         database = data["database"]
@@ -101,31 +126,7 @@ def parse(text, template, schema):
                 relative(path)
             if len({p.casefold() for p in paths}) != len(paths):
                 raise ValueError("upgrade duplicate")
-        keys = set()
-        for item in data["inputs"]:
-            key = item["key"]
-            if key in keys or not item["sources"]:
-                raise ValueError("inputs duplicate or missing sources")
-            keys.add(key)
-            restricted = {"FIRST_ADMIN_FILE": "first_admin", "DATABASE_MIGRATION_CREDENTIAL_FILE": "migration"}
-            if key in restricted and item["scope"] != restricted[key]:
-                raise ValueError("inputs.scope")
-            if item.get("generate") and (key, item["generate"]) not in {
-                    ("TOKEN_SECRET", "token"), ("AGENT_BRIDGE_TOKEN", "bridge")}:
-                raise ValueError("inputs.generate")
-            secret = item["sensitive"] or item["kind"] == "secret" or key.endswith(
-                ("_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "DATABASE__URL", "POSTGRESQL_DATABASE_URL"))
-            if data["profile"] == "frontend" and secret:
-                raise ValueError("frontend secret")
-            for target, names in item["sources"].items():
-                if item["scope"] in ("migration", "first_admin"):
-                    allowed = ["migration_file"] if item["scope"] == "migration" else ["admin_tty", "admin_file"]
-                else:
-                    allowed = SOURCE_ORDER[target]
-                    if template == "agent":
-                        allowed = [x for x in allowed if x not in ("private", "public")]
-                if names != [n for n in allowed if n in names] or (secret and "public" in names):
-                    raise ValueError("inputs.sources")
+        validate_inputs(data)
         return data
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise ValueError(f"{template}/startup.json 声明无效，核对版本、字段和来源规则 ({exc})") from None
@@ -136,3 +137,125 @@ def load(directory: Path, template, schema):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{template}/startup.json 缺失或不是普通文件，请核对模板版本")
     return parse(path.read_text("utf-8-sig"), template, schema)
+
+
+ENVIRONMENTS = ("local", "test", "production")
+DB_KEYS = ("DATABASE_TYPE", "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME",
+           "DATABASE_USERNAME", "DATABASE_PASSWORD", "DATABASE_SSL_MODE")
+SSL_MODES = {"disable", "prefer", "require", "verify-ca", "verify-full"}
+FORBIDDEN = {"APP_ENV", "APP_ENV_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE", "DATABASE__URL",
+             "POSTGRESQL_DATABASE_URL", "DATABASE_URL", "FIRST_ADMIN_PASSWORD"}
+
+
+def valid_value(item, value):
+    if value == "":
+        return item["empty_allowed"]
+    if value in item.get("placeholders", ()):
+        return False
+    kind = item["kind"]
+    if kind == "port":
+        return bool(re.fullmatch("[0-9]{1,5}", value)) and 1 <= int(value) <= 65535
+    if kind == "integer":
+        return bool(re.fullmatch("-?[0-9]+", value))
+    if kind == "boolean":
+        return value in {"true", "false"}
+    if kind == "enum":
+        return value in item.get("choices", ())
+    if kind == "url":
+        return bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^\s]+$", value))
+    return True
+
+
+def validate_inputs(data):
+    framework = {i["key"] for i in data["inputs"]}
+    required = {"PROJECT_ID", "APP_NAME", "SERVER_HOST", "SERVER_PORT"}
+    if data["database"]:
+        required.update(DB_KEYS, ("DATABASE_MIGRATION_MODE", "DATABASE_TARGET_FILE"))
+    if data["profile"] == "frontend":
+        required.update(("PUBLIC_PATH", "API_PROXY_TARGET", "AGENT_PROXY_TARGET"))
+    if missing := required - framework:
+        raise ValueError("missing " + ",".join(sorted(missing)))
+    items = data["inputs"] + data["business_inputs"]
+    names = {i["key"] for i in items}
+    if len(names) != len(items) or names & FORBIDDEN:
+        raise ValueError("duplicate or forbidden inputs")
+    for item in items:
+        key = item["key"]
+        if old := item.get("renamed_from"):
+            if old in names | FORBIDDEN | {"FIRST_ADMIN_FILE"}:
+                raise ValueError("renamed_from")
+            names.add(old)
+        if "derive" in item and (key not in framework or DERIVE.get(key) != item["derive"]):
+            raise ValueError("inputs.derive")
+        admin = key == "FIRST_ADMIN_FILE"
+        if admin != (item["scope"] == "first_admin") or (admin and (
+                item["when"].get("action") != ["admin-init"] or item["kind"] != "file")):
+            raise ValueError("first_admin")
+        order = ["admin_tty", "admin_file"] if admin else ["process", "environment_private"]
+        if any(v != order for v in item["sources"].values()):
+            raise ValueError("inputs.sources")
+        if item.get("generate") and (key, item["generate"]) not in {
+                ("TOKEN_SECRET", "token"), ("AGENT_BRIDGE_TOKEN", "bridge")}:
+            raise ValueError("inputs.generate")
+        secret = item["kind"] == "secret" or key.endswith(("_TOKEN", "_PASSWORD", "_SECRET", "_API_KEY"))
+        if secret and not item["sensitive"]:
+            raise ValueError("inputs.sensitive")
+        if (item["sensitive"] or admin) and (
+                item["defaults"] or item.get("derive") or item["scope"] == "public" or data["profile"] == "frontend"):
+            raise ValueError("sensitive input")
+        if data["profile"] == "frontend" and key.startswith(("DATABASE_", "ORACLE_")):
+            raise ValueError("frontend database")
+        if item["kind"] == "enum" and not item.get("choices"):
+            raise ValueError("choices")
+        if key == "DATABASE_SSL_MODE" and set(item.get("choices", ())) != SSL_MODES:
+            raise ValueError("DATABASE_SSL_MODE")
+        for env, value in item["defaults"].items():
+            if not valid_value(item, value):
+                raise ValueError("invalid default " + key)
+            if env != "local" and key == "DATABASE_MIGRATION_MODE" and value != "validate":
+                raise ValueError("migration default")
+            if env != "local" and key in {"DATABASE_HOST", "AUTH_WEB_ORIGINS", "AGENT_BRIDGE_BASE_URL",
+                                         "API_PROXY_TARGET", "AGENT_PROXY_TARGET"} and re.search(
+                    r"localhost|127\.|::1", value, re.I):
+                raise ValueError("loopback default")
+
+
+def environment(argument, process):
+    selected = {v for v in (argument, process) if v is not None}
+    if len(selected) > 1 or selected.difference(ENVIRONMENTS):
+        raise ValueError("APP_ENV 冲突或无效")
+    return next(iter(selected), "local")
+
+
+def effective(key, process, values, default=None):
+    return process.get(key, values.get(key, default))
+
+
+def parse_env(text):
+    text = text.replace("\r\n", "\n")
+    if "\0" in text or "\r" in text or text.startswith("\ufeff"):
+        raise ValueError("环境文件编码或换行无效")
+    result = {}
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.strip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        key, value = key.strip(" \t"), value.strip(" \t")
+        if (not sep or not re.fullmatch("[A-Z][A-Z0-9_]*", key) or key in result
+                or key in FORBIDDEN | {"FIRST_ADMIN_FILE"}):
+            raise ValueError(f"环境文件第 {number} 行格式错误、重复或键不允许")
+        if value.startswith(("'", '"')):
+            if len(value) < 2 or value[-1] != value[0]:
+                raise ValueError(f"环境文件第 {number} 行引号不匹配")
+            value = value[1:-1]
+        result[key] = value
+    return result
+
+
+def assignment(key, value):
+    if any(c in value for c in "\r\n\0"):
+        raise ValueError("环境变量含不支持的字符")
+    if value != value.strip(" \t") or value.startswith(("'", '"')):
+        value = '"' + value + '"'
+    return key + "=" + value
