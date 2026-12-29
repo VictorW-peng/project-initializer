@@ -187,3 +187,13 @@ def local(root, plan, apply=False):
     declarations = {role: load(root / part["dir"], part["template"], schema())
                     for role, part in plan["components"].items()}
     return sync(root, plan, declarations, apply=apply)
+
+
+def synchronize(root, plan):
+    try:
+        records = local(root, plan, apply=True)
+    except (ValueError, OSError, TypeError, KeyError):
+        raise ValueError("公开变更已完成，本机配置同步失败，请检查 Git、权限与环境文件后重试 dev update") from None
+    if any(r.blocked for r in records.values()):
+        raise ValueError("公开变更已完成，本机配置存在冲突，请用 dev update 核对")
+    return [event for rec in records.values() for event in rec.events]

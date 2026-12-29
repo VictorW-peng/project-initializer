@@ -221,3 +221,34 @@ class Generated(unittest.TestCase):
         self.assertIn("recovered", self.call("env", folder, "--apply"))
         self.assertFalse(marker.exists())
         self.assertIn("SERVER_PORT=15000", path.read_text("utf8"))
+
+    def test_add_and_upgrade_preserve_local_and_business_inputs(self):
+        parent = self.new("monorepo")
+        local = parent / ".env.local"
+        local.write_bytes(local.read_bytes() + b"\nBIZ_LABEL='mine#1'\n")
+        original = local.read_bytes()
+        self.call("add", "algorithm", "--target", self.root, "--sources", self.sources)
+        self.assertTrue((self.root / "services/algorithm/.env.local").exists())
+        self.assertEqual(original, local.read_bytes())
+        path = parent / "startup.json"
+        data = json.loads(path.read_bytes())
+        data["business_inputs"][0]["purpose"] = "自定义标题"
+        path.write_text(json.dumps(data), encoding="utf8")
+        example = parent / ".env.example"
+        example.write_text(example.read_text("utf8").replace("业务标签", "自定义标题"), encoding="utf8")
+        incoming = fixture("startup.example")
+        incoming["inputs"].append(dict(incoming["business_inputs"][0], key="REQUEST_TAG",
+                                        purpose="请求标签", renamed_from="OLD_REQUEST_TAG"))
+        (self.tpl / "startup.json").write_text(json.dumps(incoming))
+        self.commit_source()
+        sha = git(self.src, "rev-parse", "HEAD").strip()
+        args = ["backend", "--target", self.root, "--sources", self.sources]
+        self.call("template-sync", *args, "--to", sha)
+        actual = json.loads(path.read_bytes())
+        self.assertEqual(actual["business_inputs"], data["business_inputs"])
+        self.assertIn("请求标签", example.read_text("utf8"))
+        self.assertEqual(actual["inputs"][-1]["key"], "REQUEST_TAG")
+        self.assertEqual(original, local.read_bytes())
+        self.call("template-finalize", *args, "--commit", sha)
+        self.assertIn(b"# REQUEST_TAG=", local.read_bytes())
+        self.assertIn(b"BIZ_LABEL='mine#1'", local.read_bytes())

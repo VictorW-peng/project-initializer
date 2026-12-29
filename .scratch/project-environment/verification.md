@@ -16,7 +16,7 @@ test_environment、test_startup_contract 共 10 项通过。复现缺少 env 入
 
 ## 04
 
-待验。
+test_environment.Generated.test_add_and_upgrade_preserve_local_and_business_inputs 通过。隔离 Git 提交中追加算法，再引入框架配置并 finalize。保留自定义业务声明、注释和本机配置。实际 Agent 追加及迁移历史待验。
 
 ## 05
 

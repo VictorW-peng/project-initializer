@@ -168,12 +168,12 @@ def changes(root, work, old, manifest, capability, sources):
             backend = old["components"]["backend"]
             if backend["template"] == "python-backend":
                 wiring.check_python_bridge(root / backend["dir"])
-            prepare_host(root, stage, originals, backend["dir"], wiring.ENVS)
+            prepare_host(root, stage, originals, backend["dir"], ("startup.json", ".env.example"))
         if "frontend" in old["components"]:
             directory = old["components"]["frontend"]["dir"]
             if old["components"]["frontend"]["template"] == "react-frontend":
                 wiring.check_agent_proxy(root / directory)
-            names = list(wiring.ENVS)
+            names = ["startup.json", ".env.example"]
             if is_light(manifest):
                 names.extend(light.PROXY_FILES)
                 if light.chat_home(manifest):
@@ -191,6 +191,14 @@ def changes(root, work, old, manifest, capability, sources):
             prepare_host(root, stage, originals, directory, names)
     if old["standards"]:
         write_text(previous / "standards/README.md", standards.index(old["standards"]))
+    if capability == "agent":
+        for role in ("backend", "frontend"):
+            if role not in old["components"] or (role == "backend" and not manifest["wiring"].get("agent_bridge")):
+                continue
+            part = old["components"][role]
+            folder = stage / part["dir"]
+            data = startup.load(folder, part["template"], startup.schema())
+            startup.apply_identity(folder, manifest, role, data, write=True)
     export(stage, manifest, sources, [capability], old["standards"])
     root_assets.render(previous, old)
     root_assets.render(stage, manifest)
@@ -275,7 +283,9 @@ def add(root, capability, port, configs, mode, agent_entries=None):
         report.warnings.append(f"保留已修改的 {path}，请按需补充 {capability} 的说明。")
     report.show()
     if "startup" in manifest:
-        print(f"INFO 仅补充 {capability} 的配置，运行根 setup 复查。已有登录与成员授权不变。")
+        print("INFO 公开追加完成，开始本机配置同步")
+        startup.synchronize(root, manifest)
+        print(f"INFO 仅补充 {capability} 的配置，运行 dev check 复查。已有登录与成员授权不变。")
         if capability == "agent" and manifest["wiring"].get("agent_bridge"):
             print("INFO 两端复用 AGENT_BRIDGE_TOKEN。管理员按需单独授予 business:agent:use 和业务查询权，"
                   "无需重新开通首管。按服务版本核对迁移和配对锁，未执行数据库变更。")

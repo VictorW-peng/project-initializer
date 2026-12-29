@@ -1,5 +1,6 @@
 """Generic three-way template diff and safe framework sync primitives."""
 from copy import deepcopy
+import json
 import fnmatch
 import hashlib
 import os
@@ -119,21 +120,6 @@ def _load_rules(spec: dict, target_backend_tree: Path) -> tuple[list[str], list[
     )
 
 
-def _denoise(tree: Path, role: str, spec: dict, manifest: dict) -> None:
-    service_root = tree / spec["source_subdir"]
-    port = manifest["components"][role]["ports"]["http"]
-    port_key = spec.get("port_key")
-    if role == "agent":
-        env_example = service_root / ".env.example"
-        if env_example.is_file():
-            set_env(env_example, {"SERVER_PORT": port})
-    elif port_key:
-        for env in ENVIRONMENTS:
-            env_file = service_root / f".env.{env}"
-            if env_file.is_file():
-                set_env(env_file, {port_key: port})
-
-
 def _is_excluded(rel: str, exclude: tuple[str, ...]) -> bool:
     for item in exclude:
         item = item.rstrip("/")
@@ -181,18 +167,25 @@ def _collect_scope_maps(tree: Path, part: dict, spec: dict, *, agent: bool) -> d
     return mapping
 
 
-def _startup_changes(trees, spec, manifest, role):
+def _startup_changes(trees, spec, manifest, role, target):
+    modern = manifest.get("startup", {}).get("schema_version") == 2
+    if modern:
+        folder = _safe_target(target, manifest["components"][role]["dir"])
+        local = startup.load(folder, spec["id"], startup.schema())
+        business = local["business_inputs"]
     data = {}
     for version, tree in trees.items():
         folder = tree / spec["source_subdir"]
-        if (folder / "startup.json").is_file():
+        if modern and (folder / "startup.json").is_file():
             try:
                 declaration = startup.load(folder, spec["id"], startup.schema())
             except ValueError:
                 if not (role == "agent" and is_light(manifest) and "startup" in manifest):
                     raise
                 continue
-            if "startup" in manifest:
+            declaration["business_inputs"] = business
+            startup.parse(json.dumps(declaration), spec["id"], startup.schema())
+            if modern:
                 startup.apply_identity(folder, manifest, role, declaration, write=True)
             data[version] = declaration
     current = data.get("target", {})
@@ -265,14 +258,11 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
         paths,
         agent=is_agent, paired=paired,
     )
-    for tree in trees.values():
-        _denoise(tree, role, spec, manifest)
-
-    startup_report, declarations = _startup_changes(trees, spec, manifest, role)
-    modern = "startup" in manifest
+    modern = manifest.get("startup", {}).get("schema_version") == 2
+    startup_report, declarations = _startup_changes(trees, spec, manifest, role, target)
     startup_report["write_blocked"] = (
         modern and (not startup_report["supported"] or shas["base"] != part.get("source_commit"))
-        or not modern and "target" in declarations)
+        or not modern)
     old_light, new_light = set(), set()
     staged = set()
     if modern and (target / ".git").exists():
@@ -351,7 +341,17 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
                     conflicts.append({"path": rel, "reason": "custom_light_file"})
                     continue
             is_protected = False
-        if modern and inner in {"startup.json", "template.json"}:
+        if modern and inner in {"startup.json", ".env.example"}:
+            is_merge = False
+            ours = _safe_target(target, rel)
+            if inner == "startup.json" and ours.is_file() and base_entry:
+                current = read_json(ours)
+                if current == read_json(base_entry[2]):
+                    base_entry[2].write_bytes(ours.read_bytes())
+                    base_hash = expected_files[rel] = _sha256(ours)
+                if target_entry and current == read_json(target_entry[2]):
+                    target_hash = _sha256(ours)
+        if modern and inner == "template.json":
             is_merge = True
             ours = _safe_target(target, rel)
             if not target_hash or not ours.is_file() or _sha256(ours) != target_hash:
@@ -409,9 +409,6 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
                 "path": rel,
                 "template_change": change,
                 "project_modified": ours_hash != base_hash,
-                "base_sha256": base_hash,
-                "target_sha256": target_hash,
-                "ours_sha256": ours_hash,
             })
             continue
 
@@ -480,7 +477,7 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
 
     warnings = []
     if startup_report["target"]:
-        warnings.append("数据库未验证。升级前备份并核对各域版本、迁移身份及权限，开发启动执行 prepare，"
+        warnings.append("数据库未验证。升级前备份并核对各域版本、应用账号及权限，开发启动执行 prepare，"
                         "正式环境默认只校验。失败时停止发布，按服务恢复说明还原兼容版本与备份。")
     if not startup_report["supported"]:
         warnings.append("缺少可信启动声明。离线不推断数据库归属和迁移历史，请先备份并独立评估接管。")
@@ -727,6 +724,8 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
     if ref is not None and (not isinstance(ref, str) or not re.fullmatch(r"[\w][\w./-]*", ref) or ".." in ref):
         raise ValueError(f"无效的来源 ref {ref!r}")
 
+    if manifest.get("startup", {}).get("schema_version") != 2 and not dry_run:
+        raise ValueError("旧项目仅允许只读比较")
     if verified_resolution and "startup" not in manifest:
         raise ValueError("存量项目不能确认现代启动项目的升级冲突")
     if "startup" in manifest:
@@ -807,4 +806,5 @@ def finalize_component(target: Path, role: str, commit: str, *, ref: str | None 
         "updated_files": updated_files,
         "source": repo_record,
         "doctor": report.to_dict(),
+        "local_changes": startup.synchronize(target, new_manifest),
     }
