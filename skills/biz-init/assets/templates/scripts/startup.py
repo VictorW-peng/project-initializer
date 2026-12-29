@@ -387,11 +387,6 @@ def collect(records, pending):
     changes = {}
 
     def configure(peer, key, value):
-        if peer.role not in pending and peer.original is not None:
-            if key in peer.values and key not in peer.edits and peer.values[key] != value:
-                raise ValueError("shared configuration conflict")
-            peer.values[key] = value
-            return
         peer.put(key, value, "configured", "terminal")
         changes[peer.role] = peer
 
@@ -414,7 +409,8 @@ def collect(records, pending):
                     if field in rec.process or field not in rec.items or field in rec.edits:
                         continue
                     default = rec.value(field)
-                    if not default:
+                    # Only offer public suggestions. Never echo or replace a manual value.
+                    if not default or any(default != p.items[field]["defaults"].get(p.env) for p in peers):
                         continue
                     proposed = input(f"{role} {field} [{default}] ").strip()
                     if proposed:
@@ -436,6 +432,19 @@ def collect(records, pending):
     for rec in changes.values():
         if rec.state_original is not None:
             rec.state = dict(rec.previous)
+        if rec.role not in pending and rec.original is not None:
+            # The comparison may also project renames, new tokens or changed ports.
+            # Only persist shared connection inputs into an existing unselected peer.
+            rec.text = rec.original.decode("utf8")
+            for key in list(rec.edits):
+                if key in DB_KEYS and rec.edits[key] is not None and key not in rec.process:
+                    continue
+                del rec.edits[key]
+                if rec.state_original is None:
+                    rec.state["derived"].pop(key, None)
+                    if key in rec.state["generated"]:
+                        rec.state["generated"].remove(key)
+        rec.state["pending"] = [k for k in rec.state.get("pending", []) if k not in rec.edits]
     if changes:
         commit(ROOT, PLAN, list(changes.values()))
     return changes
@@ -523,8 +532,7 @@ def run(args):
             changes.extend(e for r in planned.values() for e in r.events)
             for role, rec in planned.items():
                 if role not in roles:
-                    # Keep projected shared values during comparison. Only initialize a
-                    # missing peer if the terminal actually supplies shared credentials.
+                    # Keep the complete projection for comparison and fresh-clone initialization.
                     rec.external = None
                     records[role] = rec
                 else:

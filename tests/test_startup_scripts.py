@@ -54,9 +54,9 @@ class ScriptFixture(unittest.TestCase):
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
-    def generate(self, base, caps=(), inputs=None, database=None, **options):
+    def generate(self, base, caps=(), inputs=None, database=None, *, separate=False, **options):
         plan = project_plan(self.root, "Demo", base, caps, project_id="demo", **options)
-        plan["startup"] = startup_plan(plan, database)
+        plan["startup"] = startup_plan(plan, database, separate)
         self.plan = plan
         self.folders = {}
         for role, part in plan["components"].items():
@@ -261,3 +261,162 @@ class GeneratedScripts(ScriptFixture):
                 self.assertFalse((self.folders["backend"] / f".env.{env}").exists())
         with self.assertRaises(self.app["ProtocolError"]):
             self.command("start", env="production")
+
+
+class SharedTerminal(ScriptFixture):
+    password = "fixture-password#="
+
+    def seed(self, separate=False):
+        bridge = setting("AGENT_BRIDGE_TOKEN", generate="bridge")
+        self.generate("python-react", ["agent"], {
+            "backend": [bridge],
+            "agent": [bridge, setting("AGENT_BRIDGE_BASE_URL", sensitive=False, kind="url",
+                                      derive="bridge_base_url")]
+        }, separate=separate)
+        # Match the database username suggestion used by both shipping templates.
+        for role in ("backend", "agent"):
+            folder = self.folders[role]
+            data = read_json(folder / "startup.json")
+            next(i for i in data["inputs"] if i["key"] == "DATABASE_USERNAME")["derive"] = "database_user"
+            startup.apply_identity(folder, self.plan, role, data, write=True)
+        startup.local(self.root, self.plan, apply=True)
+
+    def start(self, answers=None, *, password=True, success=True, check_all=True):
+        running = set()
+        def status(rec):
+            self.assertNotEqual(rec.role, "agent")
+            return dict(state="healthy" if rec.role in running else "stopped", source="managed")
+
+        def invoke(rec, action, *args):
+            self.assertNotEqual(rec.role, "agent")
+            if action == "start":
+                running.add(rec.role)
+            return 0, ""
+
+        self.prompts = []
+        def answer(label):
+            key = label.split()[1]
+            self.prompts.append(key)
+            return (answers or {}).get(key, "")
+
+        with patch.dict(self.app, {"status": status, "invoke": invoke,
+                                   "tools": lambda _: [], "install": lambda *_: "installed"}), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input", side_effect=answer), patch("getpass.getpass", return_value=self.password) as ask:
+            code, result = self.app["run"](SimpleNamespace(action="start", roles=["backend", "frontend"],
+                                                           env="local", json=False))
+            self.assertNotIn(self.password, str(result))
+            self.assertEqual(ask.call_count, int(password))
+            self.assertEqual(code, int(not success), result)
+            self.assertEqual(running, {"backend", "frontend"} if success else set())
+            if success and check_all:
+                check, report = self.command("check")
+                self.assertNotIn(self.password, str(report))
+                self.assertEqual(check, 0, report)
+            return result
+
+    def test_preseeded_custom_connection(self):
+        self.seed()
+        peer = self.record("agent")
+        write_text(peer.path, peer.text + "# preserve\nBIZ_LABEL=mine\n")
+        backend = self.record("backend")
+        write_text(backend.path, backend.text.replace("SERVER_PORT=" + backend.value("SERVER_PORT"),
+                                                       "SERVER_PORT=16700"))
+        answers = dict(DATABASE_HOST="10.20.30.40", DATABASE_PORT="5544", DATABASE_NAME="infra_db",
+                       DATABASE_USERNAME="infra_user", DATABASE_SSL_MODE="require")
+        self.start(answers)
+        for role in ("backend", "agent"):
+            rec = self.record(role)
+            for key, value in answers.items():
+                self.assertEqual(rec.values[key], value)
+            self.assertEqual(rec.values["DATABASE_PASSWORD"], self.password)
+            self.assertNotIn("DATABASE_PASSWORD", rec.previous["pending"])
+            self.assertNotIn(self.password, str(rec.previous))
+        self.assertTrue(rec.text.endswith("# preserve\nBIZ_LABEL=mine\n"))
+        self.assertEqual(rec.value("AGENT_BRIDGE_BASE_URL"), peer.value("AGENT_BRIDGE_BASE_URL"))
+        self.assertEqual(rec.previous["derived"]["AGENT_BRIDGE_BASE_URL"], peer.value("AGENT_BRIDGE_BASE_URL"))
+        startup.local(self.root, self.plan, apply=True)
+        self.assertIn(":16700", self.record("agent").value("AGENT_BRIDGE_BASE_URL"))
+
+    def test_preseeded_password_only(self):
+        self.seed()
+        self.start()
+        for role in ("backend", "agent"):
+            rec = self.record(role)
+            self.assertEqual(rec.values["DATABASE_PASSWORD"], self.password)
+            self.assertNotIn("DATABASE_PASSWORD", rec.previous["pending"])
+        self.start(password=False)
+
+    def test_conflict_and_explicit_blank_do_not_write_or_prompt(self):
+        self.seed()
+        peer = self.record("agent")
+        for mutation in ("DATABASE_HOST=private-infra", "DATABASE_PASSWORD="):
+            with self.subTest(mutation=mutation):
+                if mutation.endswith("="):
+                    text = peer.text.replace("# DATABASE_PASSWORD=", mutation)
+                else:
+                    text = peer.text.replace("DATABASE_HOST=127.0.0.1", mutation)
+                write_text(peer.path, text)
+                def snapshot():
+                    return {p: p.read_bytes() for d in self.folders.values()
+                            for p in (d / ".env.local", d / ".startup/sync-local.json")}
+                before = snapshot()
+                result = self.start(password=False, success=False)
+                self.assertEqual(result["services"]["backend"]["state"], "conflict")
+                self.assertNotIn("private-infra", str(result))
+                self.assertEqual(self.prompts, [])
+                self.assertEqual(before, snapshot())
+
+    def test_existing_custom_values_and_process_overrides_are_not_replaced(self):
+        self.seed()
+        for role in ("backend", "agent"):
+            rec = self.record(role)
+            write_text(rec.path, rec.text.replace("DATABASE_HOST=127.0.0.1", "DATABASE_HOST=custom"))
+        os.environ["DATABASE_NAME"] = "process_only"
+        self.start({"DATABASE_HOST": "wrong", "DATABASE_NAME": "wrong"})
+        self.assertNotIn("DATABASE_HOST", self.prompts)
+        self.assertNotIn("DATABASE_NAME", self.prompts)
+        for role in ("backend", "agent"):
+            rec = self.record(role)
+            self.assertEqual(rec.values["DATABASE_HOST"], "custom")
+            self.assertEqual(rec.values["DATABASE_NAME"], "demo_local")
+            self.assertNotIn("process_only", rec.text)
+            self.assertEqual(rec.values["DATABASE_PASSWORD"], self.password)
+
+    def test_existing_shared_password_is_reused(self):
+        self.seed()
+        peer = self.record("agent")
+        write_text(peer.path, peer.text.replace("# DATABASE_PASSWORD=", "DATABASE_PASSWORD=existing"))
+        original = peer.path.read_bytes()
+        self.start(password=False)
+        self.assertEqual(peer.path.read_bytes(), original)
+        self.assertEqual(self.record("backend").values["DATABASE_PASSWORD"], "existing")
+
+    def test_process_password_is_never_persisted(self):
+        self.seed()
+        os.environ["DATABASE_PASSWORD"] = self.password
+        self.start(password=False)
+        for role in ("backend", "agent"):
+            self.assertNotIn("DATABASE_PASSWORD", self.record(role).values)
+
+    def test_separate_database_preserves_peer(self):
+        self.seed(separate=True)
+        peer = self.record("agent")
+        self.start({"DATABASE_HOST": "infra"}, check_all=False)
+        self.assertEqual(peer.path.read_bytes(), peer.original)
+        self.assertEqual(peer.state_path.read_bytes(), peer.state_original)
+        self.assertEqual(self.record("backend").values["DATABASE_PASSWORD"], self.password)
+
+    def test_partial_peer_does_not_record_unwritten_generated_values(self):
+        self.seed()
+        peer = self.record("agent")
+        peer.state_path.unlink()
+        write_text(peer.path, "SERVER_PORT=16999\nBIZ_LABEL=mine\n")
+        self.start(check_all=False)
+        agent = self.record("agent")
+        self.assertEqual(agent.values["SERVER_PORT"], "16999")
+        self.assertEqual(agent.values["BIZ_LABEL"], "mine")
+        self.assertNotIn("AGENT_BRIDGE_TOKEN", agent.values)
+        self.assertNotIn("AGENT_BRIDGE_TOKEN", agent.previous["generated"])
+        self.assertNotIn("AGENT_BRIDGE_BASE_URL", agent.previous["derived"])
+        self.assertFalse(startup.local(self.root, self.plan, apply=True)["agent"].blocked)

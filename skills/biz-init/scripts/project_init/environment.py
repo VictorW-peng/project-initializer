@@ -430,7 +430,9 @@ def link(records, plan, *, prepare=False, generate=False):
                     if key not in rec.values or key in rec.edits:
                         rec.put(key, value, "shared", "peer")
                         rec.state["derived"].pop(key, None)
-        if len(persisted) > 1 or len({r.value(key) for r in group if r.value(key) is not None}) > 1:
+        # An explicit blank is not a missing field which terminal input can fill.
+        blank_peer = key in DB_KEYS and "" in persisted and any(key not in r.values for r in group)
+        if blank_peer or len(persisted) > 1 or len({r.value(key) for r in group if r.value(key) is not None}) > 1:
             conflict(group, key)
 
     db = [records[k] for k in plan["startup"]["shared_database"] if k in records]
