@@ -69,3 +69,24 @@ Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_envi
 - 修复后 `test_startup_scripts.SharedTerminal` 八项通过。校验五项连接建议可替换、仅填密码、已有密码复用、进程值不落盘、同值手改保留、分库隔离、冲突和单边显式空值零写入、局部文件的记录与实际写入一致。检查未选服务没有被调用，输出及记录不含测试口令。已有端口联动、空克隆基线与无派生账号单问用例继续通过。
 - 真实导出使用本地 Git 固定应用 `1fc0f36` 和 Agent `df15655`，仅文件协议。分别新建 java-react 和 python-react 带 Agent 的 `/tools/` 项目，验证新建后改连接、克隆后执行 `env --apply --json` 再只填口令、空克隆首次录入三种起点。通过生成项目的 `scripts/startup.py` 运行交互 start，选 backend、frontend，随即全量 check。六组均只询问一次密码，双端同步、启动范围、待填记录及检查结果均符合预期。工具检查、安装、终端输入、进程状态和服务动作使用替身，未启动真实应用服务或连接数据库。
 - 相关离线回归 `python -B -m unittest test_environment test_startup_scripts test_runtime_scripts test_startup_cli test_startup_contract test_environment_compose test_assets test_python_version test_lock_sync test_cli.IntegrationTests.test_agent_services test_template_diff -v` 共 85 项通过，0 跳过，包含上述八项。PYTHONPATH 包含 skills/biz-init/scripts 与 tests，TEST_BASH 指向 Git Bash，PROJECT_INIT_SOURCES 和 PROJECT_INIT_PAIRED_SOURCES 使用平台相对来源配置，执行时应用和 Agent 的 HEAD 分别为 `7ddcabd` 和 `97db061`。本轮按变更范围运行，未重跑完整矩阵，不改变 R07–R10 边界。
+
+## 第三轮代码复审与平台补证
+
+2026-12-29，[Carbon 第三轮复审](review.md#评审摘要)对交付提交 `049c24d`（代码 `be0782c`）的结论为**代码评审通过，验收待完成**。R04 复验通过，未解决代码阻塞项为零。以下补录[平台三仓集成复验](../../../docs/workflows/project-environment.md#三仓集成复验)，按执行方式分别记录。
+
+### Windows 真实运行（平台 `ca1b245`）
+
+初始化器 `be0782c`、应用模板 `7ddcabd`、Agent `97db061`。平台分别生成 Java 17 和 Python 两种带前端及 Agent 的项目，使用本地依赖缓存、两个 PostgreSQL 17.12 新空库及预置的目标批准文件和首管文件。局部启动直接调用生成的 Python 调度器，模拟终端录入。其余项目命令通过 `dev.ps1` 执行，服务、数据库和浏览器均实际运行。
+
+1. 两个项目各执行 `update`。依赖安装完成，后端和 Agent 均报告缺少数据库密码。
+2. 局部启动 `backend,frontend`，每个项目仅录入一次专库连接，后端和 Agent 均保存。随即执行全量 `check`，三端通过，未选的 Agent 仍处于停止状态。
+3. 整组启动复用前端和后端原 PID，Agent 使用相同的登录和数据库标识接入。HTTP 和 Chromium 登录、缺模型时禁止发送均通过。Git 工作树干净，停止后复查无运行服务。
+
+### 模拟对照与 Git 根目录检查（平台 `400e88e`）
+
+- 在**局部启动模拟对照**中，平台固定应用模板 `7ddcabd` 和 Agent `97db061`，分别用初始化器 `2c18f1c` 与 `be0782c` 验证已有双端 `.env.local` 的 Java、Python 组合。直接调用生成的调度器，使用真实文件、配置解析和 Git 检查，模拟终端、工具及服务动作。旧版修改建议地址时中止，仅填密码后全量检查报 Agent 缺密码。修复后两种输入均只问一次密码，两端连接一致，全量检查通过。再次执行无重复提示，未启动 Agent。两端已有库名冲突时无写入、无启动。
+- 为验证**缺少有效 Git 根目录**时的行为，平台从初始化器 `be0782c` 的生成项目仅复制公开声明、样例和脚本，建立不含 `.git` 的独立副本。分别执行 `check`、`start`、`update`，三项均返回 `git_root` 和退出码 1，文件清单及内容不变。未调用部署入口。这三项与此前其他 Git 拒绝场景的 15 次检查分列。
+
+### 验收边界
+
+R07 的角色必需键校验与旧资产清理、R08 的分库追加选项仍是非阻塞建议。R08 的 `template-finalize` 本机冲突结构化输出已复验通过。R09、R10 仍待补证。上述 Windows 实测覆盖该版本的局部与整组启动，预置批准文件未验证真实内网终端核准、取消及路由切换。最终固定组合的回归、Linux 原生八命令、镜像分层与容器挂载启停、双克隆并跑、真实 IDE 共存及纯前端首次探针偶发失败等仍按平台清单核对。各阶段证据独立保留，不合算为最终验收通过。

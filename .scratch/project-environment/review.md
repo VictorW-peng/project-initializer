@@ -2,13 +2,13 @@
 
 ## 评审摘要
 
-- 当前轮次　2 / 3（无用户授权追加轮次）
+- 当前轮次　3 / 3（无用户授权追加轮次；本仓代码评审阶段结束）
 - 本次操作　增量复审
-- 评审结论　**评审未通过**（适用分支 `feat/project-environment` 提交 `2c18f1c6f8a363523567dbf6c4b52a27c421c63f`，代码提交 `41b847bf3dd8fb84be50317a591428637f650c7c`，增量范围 `d9211b1..2c18f1c`，对比本地 `main` `918097a1352757efe69243a1f7fe0e593eee7e54`）
-- 未解决阻塞项　1 项（`R04`：局部同步保端口与空克隆对端基线已修复，但 `b4e67e0` 新增的 `configure()` 在已预置 `.env.local` 的同库工程执行局部交互启动时引入直接回归），其中待复验 0 项（原 `R01`、`R02`、`R03`、`R05` 均已复验通过）
-- 非阻塞建议　2 项保留（`R07`、`R08` 分库追加项；原 `R06` 已采纳并复验通过，`R08` 之 `template-finalize` 本机冲突结构化输出已采纳并复验通过）
-- 必要验收　0 / 8 张工单可在当前提交 `2c18f1c` 宣告最终闭环（`01`、`02`、`04`、`05`、`07` 本仓代码阻塞已清；`03`、`06` 仍受 `R04` 局部交互同库写入回归阻塞；`08` 及跨仓交付验收缺口 `R09`、`R10` 分列保留，历史分阶段证据与 `41b847b` / 平台 `8aea3d2` / `255b554` 离线及局部复验记录不合并折算为最终通过；明确取消项 0 项）
-- 下一步　交接本仓实施方修复 `R04` 在已预置 `.env.local` 同库工程上的局部交互启动回归并补齐对应单测后，提交第 3 轮（默认上限最后一轮）增量复审；待 `R04` 清零且三仓固定最终提交后，按 `R09`、`R10` 逐项补齐未验实证
+- 评审结论　**代码评审通过，验收待完成**（适用分支 `feat/project-environment` 交付提交 `049c24d8c5ea866557c8c9d7625818e5f9000ae9`，代码提交 `be0782c71bae4aeadf3107ead518376b007792a7`，增量范围 `2c18f1c..049c24d`，对比本地 `main` `918097a1352757efe69243a1f7fe0e593eee7e54`）
+- 未解决阻塞项　0 项，其中待复验 0 项（原 `R01`、`R02`、`R03`、`R05` 已在第 2 轮复验通过；`R04` 剩余局部交互同库写入回归已由 `be0782c` 修复并在第 3 轮复验通过）
+- 非阻塞建议　2 项保留（`R07`、`R08` 分库追加项；原 `R06` 与 `R08` 之 `template-finalize` 本机冲突结构化输出均已采纳并复验通过）
+- 必要验收　本仓离线代码与契约范围 `01`–`07` 共 7 / 8 张工单代码阻塞全部清零，但因 `08` 跨仓固定最终版本与真实交付运行边界验收缺口 `R09`、`R10` 仍待补齐（不代签、不将分阶段或替身记录折算为最终通过），整体最终闭环仍为 0 / 8（明确取消项 0 项）
+- 下一步　结束本仓代码评审；保持 `R09`、`R10` 待补证据状态，交由平台在三仓最终固定版本上按跨仓验收清单逐项完成剩余实测与证据核对（后续仅核对新增验收证据或人工决策时不计代码评审轮次）
 
 ## 问题记录
 
@@ -17,7 +17,7 @@
 | R01 | P1 · 代码阻塞 | 复验通过（`f7678ad`） | `cli.py:280` 仅放行 `type(exc) is ValueError`，把 `GitBoundaryError` 子类拦截为通用读写错误 | 五个 Skill 共用的 `cli.py env` 入口丢失 Git 四态诊断与已知违规路径 | `cli.py env <root> [--apply] --json` 覆盖四类 Git 异常断言 |
 | R02 | P1 · 代码阻塞 | 复验通过（`f7678ad`） | `environment.py:75` 对不在固定文件白名单内的 `.startup/*` 隐藏目录前缀，直接中断 `doctor` | 本仓既有回归用例 `test_cli.IntegrationTests.test_agent_services` 双布局失败，用户无法定位误暂存的 `.startup`/`.runtime` 目录 | 重跑 `test_agent_services` 与未知 `.env*` 文件名脱敏单测 |
 | R03 | P1 · 代码阻塞 | 复验通过（`f7678ad`） | `environment.py:268` 在只读 `apply=False` 时令 `prepare=False`，跳过同库/桥接 `share()` 却继续比对默认值 | 跨克隆拉取 `add agent` 后，只读 `cli.py env . --json` 误报 `DATABASE_HOST`/`DATABASE_NAME` 等 `conflict`（退出码 `1`），阻断 `biz-update` | 乙端自定义连接拉取追加后先跑只读 `env --json` 再跑 `--apply` 对照断言 |
-| R04 | P1 · 代码阻塞 | 待修复（`b4e67e0` 部分修复并引入局部交互回归） | 原局部执行漏读对端端口及空克隆空基线已修；但 `b4e67e0` 新增 `startup.py:389-396` `configure()` 在对端 `.env.local` 已存在（`biz-init` 新建、`biz-update` 或 `dev update` 后）时把未改动建议值判作冲突并不落盘共享口令 | 新建或已同步工程按 `README.md` 运行 `dev start -services backend,frontend` 填写 Infra 非默认库连接即抛 `shared configuration conflict` 中止；仅填口令则 `agent/.env.local` 未落盘致紧随 `dev check` 失败 | 已预置双端 `.env.local` 后局部交互录入非默认同库连接与口令，断言双端落盘且紧随 `dev check` 通过 |
+| R04 | P1 · 代码阻塞 | 复验通过（`b4e67e0`、`be0782c`） | 原局部执行漏读对端端口及空克隆空基线已由 `b4e67e0` 修复；其引入的已预置 `.env.local` 同库局部交互回归已由 `be0782c` 修复 | 局部更新/启动保留手改端口联动与对端基线，已预置 `.env.local` 或空克隆局部交互只问一次口令并按同库关系落盘，冲突与显式空值写前阻断 | `test_startup_scripts.SharedTerminal` 8 项 + 双后端（`7ddcabd`/`97db061`）全矩阵离线复验通过 |
 | R05 | P1 · 代码阻塞 | 复验通过（`b4e67e0`） | 生成工程 `scripts/startup.py:168-180,196-200,351` 在 `login_mode=local` 下未剔除父进程继承的 `AUTH_LOGIN_MODE` 与 `XJ_*` | 本地登录项目被宿主残留芯境环境变量污染，`dev check`/`start` 误报缺 `XJ_PUBLIC_KEY_FILE` 或向后端透传半套芯境参数 | 注入 `AUTH_LOGIN_MODE=xinjing` 与 `XJ_*` 分别验证 `local` 与 `xinjing` 模式隔离 |
 | R06 | P2 · 改进建议 | 已采纳验证（`b4e67e0`） | 生成工程 `scripts/startup.py:391-425` 在 `DATABASE_USERNAME` 无 `derive` 时先外层提问、再在 `DATABASE_PASSWORD` 分支二次确认 | 采用契约允许的无 `derive` 账号声明（如 `inputs.example.json`）时同一账号字段连续询问两次 | 基于无 `derive` 声明运行 `collect()` 单测核对提问次数 |
 | R07 | P2 · 改进建议 | 保留建议（非阻塞） | `startup_contract.py:175-181` 未按 `application`/`agent` 校验契约表其余必需框架键；`assets/templates/` 残留 6 个无引用旧文件 | 上游模板漏声明桥接/认证/模型必需键时无法在 `parse()` 首道拦截；死模板文件增加维护噪音 | 六套固定模板 `1fc0f36`、`df15655` 已核实字段齐全；后续跨仓协调副本后再收紧 `parse()` 并清理旧模板 |
@@ -72,6 +72,9 @@
     2. 即便开发者对上述 5 个连接字段全部回车沿用默认 `127.0.0.1` 并仅输入 `DATABASE_PASSWORD`，`configure()` 也只修改内存 `peer.values` 后直接 `return`，不将 `agent` 加入 `changes` 落盘，导致 `services/agent/.env.local` 仍停留在 `# DATABASE_PASSWORD=`，紧随执行 `.\scripts\dev.ps1 check` 即报退出码 `1`（`agent` `missing: ["DATABASE_PASSWORD"]`）。
     （单测 `ScriptFixture.generate()` 未像 `assembly.create()` 那样预先调用 `startup.local(..., apply=True)`，且 `answer()` 对 `DATABASE_HOST` 等返回空串，故漏检了 `peer.original is not None` 分支。）
   - **最小修复与复验**：进入 `collect()` 前，`startup.py:533-535` 已通过 `link(records, PLAN)` 与 `not any(r.blocked for r in records.values())` 排除了双端既有持久化值不一致的真实冲突，且 `peers` 已排除 `peer.external`。当 `collect()` 采集同库 `DB_KEYS` 时，无论未选同库对端 `peer.original` 是否为 `None`，均应将本次终端确认的共享数据库键值写入所有非外部同库 `peers`（对 `peer.original is not None` 且不在 `pending` 的已存在文件，可在保持既有非数据库手改内容与 `sync-local.json` 基线的前提下仅更新本次录入的 `DB_KEYS`，对 `peer.state_original is None` 则保留 `planned[peer.role].state` 派生基线）。在 `tests/test_startup_scripts.py` 补充已执行 `startup.local(self.root, self.plan, apply=True)` 预置双端 `.env.local` 后的局部交互 `start`（`roles=["backend", "frontend"]`）单测，覆盖录入非默认 `DATABASE_HOST` / `DATABASE_NAME` / `DATABASE_USERNAME` + `DATABASE_PASSWORD`，断言不抛冲突、双端 `.env.local` 同步落盘且紧随全量 `dev check` 退出码为 `0`。
+- **第 3 轮复审（`049c24d` / 代码 `be0782c`）**：**复验通过**。
+  - **修复实现核对**：① `skills/biz-init/assets/templates/scripts/startup.py:389-448` 移除了 `b4e67e0` 中误拦已预置对端公开建议值的分支；收集连接参数时通过 `any(default != p.items[field]["defaults"].get(p.env) for p in peers)` 仅对双端仍处于公开建议值的字段提供确认提示，不回显、不覆盖已有手改值；落盘前对已存在且未选中的同库对端（`rec.role not in pending and rec.original is not None`）恢复原文 `rec.original` 与既有 `rec.previous` 基线，仅保留非进程注入的 `DB_KEYS` 写入并同步清理 `state["pending"]`，在无 `sync-local.json` 的手改局部文件上剔除未实际落盘的 `derived` 与 `generated` 记录以防后续误报密钥丢失；② `skills/biz-init/scripts/project_init/environment.py:433-436` 在 `share()` 中增加 `blank_peer` 判定，当同库任一端将 `DB_KEYS` 显式设为空值（如 `DATABASE_PASSWORD=`）而另一端缺失时直接标记 `conflict` 阻断，防止交互补录覆写显式空值。
+  - **离线全矩阵复验**：本机运行 `test_startup_scripts`（含新增 `SharedTerminal` 8 项）、`test_environment`、`test_runtime_scripts` 共 47 项单测全部通过；另直接提取应用模板 `7ddcabd`（与 `1fc0f36` 声明一致）和 Agent `97db061`（与 `df15655` 声明一致）真实 `startup.json`，对 `java-react + agent` 与 `python-react + agent`（`/tools/`）逐一离线验证：已预置双端 `.env.local` 局部交互修改五项默认连接、仅填口令及重复幂等运行、真实手改跨端冲突零写入、空克隆首次局部录入与后续后端改端口桥接联动、单边/双边/进程显式空值与终端空口令拦截、进程注入连接与口令不落盘、`--separate-agent-db` 分库在预置与空克隆下对端零改动、未选 `agent` 角色零调用，以及全路径输出/非本地环境文件/同步状态文件零秘密泄露。结果与平台 `7ddcabd` / `97db061` 复现对照一致。
 
 ### R05 · P1 · 代码阻塞
 
@@ -126,6 +129,7 @@
 - **第 2 轮复审（`2c18f1c` / 交叉核对 `verification.md` 与平台 `8aea3d2`、`255b554`）**：**部分补证，保留验收缺口（待补证据）**。
   - **本轮已核实的新增固定版本证据**：① 本仓 `verification.md#初审后固定版本复验` 在初始化器 `41b847b` + 应用 `cfab952` + Agent `df15655`（Windows、Python 3.13.9、Node 24.18.0、Git Bash）下配置四组本地来源环境变量执行 `unittest discover -s tests -v`（164 项：162 通过、0 失败、2 项目录夹具测试切换 `git archive` 源后单独通过）；② 父仓 `8aea3d2` 在 `41b847b` + `cfab952` + `df15655` 分版本复核了跨克隆共享预览、手改端口局部同步及 PostgreSQL 17.12 上 Java/Python 带 Agent 项目的 Agent 先行域登记；③ 父仓 `255b554` 在 `41b847b` + `1fc0f36` + `df15655` 补录了十组真实派生工程离线 `biz-doctor` / `dev.ps1 check -json` 与五组 WSL Docker 29.2.1 / Compose v5.0.2 编排合并验证。
   - **仍待补齐项（不合算最终通过）**：修复本轮 `R04` 回归后初始化器将产生新提交，需在新固定版本上复核回归套件；Linux 原生 `dev.sh` 八命令全生命周期尚未在固定版本实测；早期 `fedca29`、`ec1d43d`、`54537ce`、`713ce6c` 阶段记录继续严格分列，不合并折算为最终版通过。
+- **第 3 轮复审备注（`049c24d` / 代码 `be0782c`）**：**保持待补证据（不代签）**。`verification.md#二轮后-r04-局部交互复验` 与平台在 `be0782c` + 应用 `7ddcabd` / `1fc0f36` + Agent `97db061` / `df15655` 下已完成受 `R04` 影响范围的 85 项离线回归与双后端模拟交互复核；三仓最终固定提交的全矩阵收口（含 Agent 仓自身待修项清零后的联验）及 Linux 原生 `dev.sh` 八命令完整生命周期仍待平台最终版实测确认。
 
 ### R10 · 验收缺口
 
@@ -191,6 +195,19 @@
 - **结论与依据**
   - 原阻塞项 `R01`、`R02`、`R03`、`R05` 及建议项 `R06`、`R08`（`finalize` 冲突输出）均已修复并复验通过，`R07` 六套固定模板实况与跨仓边界已核实无阻塞，`R09`、`R10` 验收缺口已结合平台 `8aea3d2`、`255b554` 按版本分列保留。
   - 因 `b4e67e0` 在修复 `R04` 时于 `skills/biz-init/assets/templates/scripts/startup.py:389-396` 引入了已预置 `.env.local` 同库工程局部交互启动的直接回归，`R04` 仍属未解决 P1 代码阻塞项；按 `sdd-review` 结论顺序判定为 **评审未通过**。
+
+### 第 3 轮 · 增量复审
+
+- **比较基准与交付版本**
+  - 目标分支与基准：`main`（`918097a1352757efe69243a1f7fe0e593eee7e54`）
+  - 上轮评审提交：`2c18f1c6f8a363523567dbf6c4b52a27c421c63f`（代码 `41b847bf3dd8fb84be50317a591428637f650c7c`）
+  - 本轮交付提交：`feat/project-environment` `049c24d8c5ea866557c8c9d7625818e5f9000ae9`（增量范围 `2c18f1c..049c24d` 共 2 个提交：代码修复 `be0782c71bae4aeadf3107ead518376b007792a7`、文档与回归记录 `049c24d8c5ea866557c8c9d7625818e5f9000ae9`；评审前后工作区干净）
+- **检查范围与离线核验证据**
+  - 按 `sdd-review` 增量复审规则，仅聚焦 `2c18f1c..049c24d` 变更文件（`skills/biz-init/assets/templates/scripts/startup.py`、`skills/biz-init/scripts/project_init/environment.py`、`tests/test_startup_scripts.py` 及 `.scratch/project-environment/{review,verification}.md`）核对唯一未决阻塞项 `R04` 及其直接影响路径，不重开无回归证据的已通过项，保留此前各轮原文及 `R09`、`R10` 未验状态。
+  - 本机离线实测证据：① 执行 `python -B -m unittest test_startup_scripts test_environment test_runtime_scripts -v` 共 47 项（含新增 `SharedTerminal` 8 项用例）全部通过；② 基于兄弟仓 `app-project-templates` `7ddcabd`（与 `1fc0f36` 的 `startup.json` 完全一致）及 `agent-service-template` `97db061`（与 `df15655` 的 `startup.json` 完全一致）真实声明，在隔离临时 Git 目录分别构造 `java-react + agent` 与 `python-react + agent`（公开路径 `/tools/`）离线核验全部 6 组矩阵：已生成双端 `.env.local` 局部交互修改默认连接并保留手改注释与端口联动基线、已生成双端 `.env.local` 仅填口令与二次重复运行零提问零字节变更、真实手改跨端冲突与单边显式空值（`DATABASE_PASSWORD=`）及终端空输入零写入阻断、空克隆首次局部交互建立完整 `derived`/`generated` 基线并在改端口后联动更新 `AGENT_BRIDGE_BASE_URL`、进程注入连接与口令及进程显式空值绝不落盘、`--separate-agent-db` 分库在预置与空克隆下均保持未选 `agent` 零改动零调用，且所有标准输出/错误输出/JSON 结果/非本地环境文件/`sync-local.json` 均无秘密泄露。全程未连接数据库、未启动真实服务，临时探针与 `__pycache__` 已清理。
+- **结论与依据**
+  - `R04` 原退修项及相邻边界已在 `be0782c` 完整修复并经独立离线复验通过，未引入新回归；至此首轮登记的 5 项 P1 代码阻塞项（`R01`–`R05`）已全部清零，`R07` 与 `R08` 分库追加说明作为非阻塞 P2 建议保留。
+  - 跨仓固定最终版本与真实交付/交互运行边界证据缺口 `R09`、`R10` 按职责保持“待补证据”（不代签）。按 `sdd-review` 结论判定顺序（默认 `3 / 3` 轮次内代码阻塞已清、无未审实质代码变更、仍缺最终验收通过证据），判定为 **代码评审通过，验收待完成**，结束本仓代码评审。
 
 ## 实施方回归记录（初审后，待独立复审）
 
