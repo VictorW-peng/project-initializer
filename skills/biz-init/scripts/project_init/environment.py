@@ -186,7 +186,12 @@ class Local:
             raise ValueError(f"{role} APP_ENV_FILE 不可读")
         self.text = (self.original or b"").decode("utf-8")
         self.values = parse_env(self.text)
-        self.process = process
+        app = plan["wiring"].get("application", {})
+        if app.get("login_mode") == "xinjing" and app.get("session_owner") == role:
+            self.process = process
+        else:
+            self.process = {k: v for k, v in process.items()
+                            if k != "AUTH_LOGIN_MODE" and not k.startswith("XJ_")}
         self.items = {i["key"]: i for _, i in entries(data, plan, role, env)}
         self.events = []
         self.blocked = False
@@ -262,12 +267,14 @@ class Local:
                         "process" if key in self.process else "file")
 
 
-def plan_local(root, plan, declarations, env="local", process=None, *, apply=False):
+def plan_local(root, plan, declarations, env="local", process=None, *, apply=False, port_sources=None):
     guard(root, plan)
     records = {role: Local(root, plan, role, data, env, process or {})
                for role, data in declarations.items()}
     ports = {k: str(v["ports"]["http"]) for k, v in plan["components"].items()}
-    for role, rec in records.items():
+    # Read persisted peer ports without planning writes or launching those services.
+    for role, data in (port_sources or declarations).items():
+        rec = records.get(role) or Local(root, plan, role, data, env, {})
         stored = rec.values.get("SERVER_PORT")
         if stored and stored != rec.previous.get("derived", {}).get("SERVER_PORT") and valid_value(
                 rec.items["SERVER_PORT"], stored):
@@ -384,8 +391,8 @@ def _write_changes(root, plan, records):
         journal.unlink()
 
 
-def sync(root, plan, declarations, apply=False, process=None, *, selected=None):
-    records = plan_local(root, plan, declarations, process=process, apply=apply)
+def sync(root, plan, declarations, apply=False, process=None, *, selected=None, port_sources=None):
+    records = plan_local(root, plan, declarations, process=process, apply=apply, port_sources=port_sources)
     if apply:
         selected = set(records) if selected is None else set(selected)
         pending = [rec for role, rec in records.items() if role in selected]

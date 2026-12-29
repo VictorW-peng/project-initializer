@@ -384,7 +384,17 @@ def check_or_install(rec, action):
 
 def collect(records, pending):
     """Prompt once per shared group. Process values and explicit blanks never get persisted."""
-    changes = []
+    changes = {}
+
+    def configure(peer, key, value):
+        if peer.role not in pending and peer.original is not None:
+            if key in peer.values and key not in peer.edits and peer.values[key] != value:
+                raise ValueError("shared configuration conflict")
+            peer.values[key] = value
+            return
+        peer.put(key, value, "configured", "terminal")
+        changes[peer.role] = peer
+
     for role in pending:
         rec = records[role]
         if rec.blocked or rec.external:
@@ -401,7 +411,7 @@ def collect(records, pending):
             if key == "DATABASE_PASSWORD":
                 for field in ("DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME", "DATABASE_USERNAME",
                               "DATABASE_SSL_MODE"):
-                    if field in rec.process or field not in rec.items:
+                    if field in rec.process or field not in rec.items or field in rec.edits:
                         continue
                     default = rec.value(field)
                     if not default:
@@ -411,7 +421,7 @@ def collect(records, pending):
                         if not valid_value(rec.items[field], proposed):
                             raise ValueError("invalid database field")
                         for peer in peers:
-                            peer.put(field, proposed, "configured", "terminal")
+                            configure(peer, field, proposed)
             label = f"{role} {key} ({item['purpose']}) "
             if item["sensitive"]:
                 with warnings.catch_warnings():
@@ -422,13 +432,13 @@ def collect(records, pending):
             if not valid_value(item, value):
                 raise ValueError("invalid input")
             for peer in peers:
-                peer.put(key, value, "configured", "terminal")
-    for rec in records.values():
-        if rec.edits:
+                configure(peer, key, value)
+    for rec in changes.values():
+        if rec.state_original is not None:
             rec.state = dict(rec.previous)
-            changes.append(rec)
     if changes:
-        commit(ROOT, PLAN, changes)
+        commit(ROOT, PLAN, list(changes.values()))
+    return changes
 
 
 def logs(records):
@@ -506,16 +516,25 @@ def run(args):
     if pending and action != "check" and args.env == "local":
         writable = {k: docs[k] for k in records if records[k].external is None}
         if writable.keys() & set(roles):
-            planned = sync(ROOT, PLAN, writable, apply=True, process=os.environ, selected=roles)
+            port_sources = {k: v for k, v in docs.items()
+                            if k in writable or (k not in records and k in ("frontend", "backend", "agent"))}
+            planned = sync(ROOT, PLAN, writable, apply=True, process=os.environ, selected=roles,
+                           port_sources=port_sources)
             changes.extend(e for r in planned.values() for e in r.events)
             for role, rec in planned.items():
-                records[role] = resolve(role, docs[role], args)
-                records[role].blocked = rec.blocked
+                if role not in roles:
+                    # Keep projected shared values during comparison. Only initialize a
+                    # missing peer if the terminal actually supplies shared credentials.
+                    rec.external = None
+                    records[role] = rec
+                else:
+                    records[role] = resolve(role, docs[role], args)
+                    records[role].blocked = rec.blocked
     link(records, PLAN)
     if (pending and action != "check" and args.env == "local" and not args.json
             and sys.stdin.isatty() and sys.stderr.isatty() and not any(r.blocked for r in records.values())):
-        collect(records, pending)
-        records = {k: resolve(k, docs[k], args) for k in records}
+        for role in collect(records, pending):
+            records[role] = resolve(role, docs[role], args)
         link(records, PLAN)
     for role in pending:
         rec = records[role]

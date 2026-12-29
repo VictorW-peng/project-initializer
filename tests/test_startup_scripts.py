@@ -146,6 +146,91 @@ class GeneratedScripts(ScriptFixture):
         with self.assertRaises(ValueError):
             self.command("check", "algorithm")
 
+    def shared_fixture(self):
+        self.generate("python-react", ["agent"], {
+            "backend": [setting("AUTH_WEB_ORIGINS", sensitive=False, kind="string", derive="web_origins")],
+            "agent": [setting("AGENT_BRIDGE_BASE_URL", sensitive=False, kind="url", derive="bridge_base_url")]})
+
+    def test_scoped_updates_preserve_peer_ports(self):
+        self.shared_fixture()
+        checks = []
+        def verify(rec, _):
+            checks.append(rec.role)
+            return {"state": "ok"}
+        with patch.dict(self.app, {"check_or_install": verify}):
+            for role, port in (("backend", 16700), ("frontend", 16010)):
+                write_text(self.folders[role] / ".env.local", f"SERVER_PORT={port}\n")
+            self.command("update")
+            checks.clear()
+            for role in ("frontend", "backend", "agent"):
+                before = {k: (f / ".env.local").read_bytes() for k, f in self.folders.items()}
+                self.command("update", role)
+                self.assertEqual(before, {k: (f / ".env.local").read_bytes() for k, f in self.folders.items()})
+            self.assertEqual(checks, ["frontend", "backend", "agent"])
+        self.assertIn(":16010", self.record("backend").value("AUTH_WEB_ORIGINS"))
+        self.assertIn(":16700", self.record("frontend").value("API_PROXY_TARGET"))
+        self.assertIn(":16700", self.record("agent").value("AGENT_BRIDGE_BASE_URL"))
+
+    def test_scoped_update_compares_partial_peer_without_touching_it(self):
+        self.shared_fixture()
+        backend = self.folders["backend"] / ".env.local"
+        peer = self.folders["agent"] / ".env.local"
+        write_text(backend, "DATABASE_HOST=infra\nSERVER_PORT=16712\n")
+        write_text(peer, "# hand edited\nSERVER_PORT=16713\n")
+        original = peer.read_bytes()
+        called = []
+        with patch.dict(self.app, {"check_or_install": lambda r, _: called.append(r.role) or dict(state="ok")}):
+            code, result = self.command("update", "backend")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(called, ["backend"])
+        self.assertEqual(peer.read_bytes(), original)
+        self.assertFalse((peer.parent / ".startup/sync-local.json").exists())
+
+    def test_first_interactive_scope_records_peer_baseline_once(self):
+        self.shared_fixture()
+        prompts = []
+        def answer(label):
+            prompts.append(label.split()[1])
+            return "tester" if label.split()[1] == "DATABASE_USERNAME" else ""
+        def invoke(rec, action, *args):
+            self.assertEqual(rec.role, "backend")
+            return 1, ""
+        with patch.dict(self.app, {"status": lambda r: dict(state="stopped", source="unknown"),
+                                   "invoke": invoke, "check_or_install": lambda *_: dict(state="ok")}), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input", side_effect=answer), patch("getpass.getpass", return_value="private"):
+            self.app["run"](SimpleNamespace(action="start", roles=["backend"], env="local", json=False))
+            with self.subTest("R06"):
+                self.assertEqual(prompts.count("DATABASE_USERNAME"), 1)
+            self.assertFalse((self.folders["frontend"] / ".env.local").exists())
+            peer = self.record("agent")
+            self.assertEqual(peer.value("DATABASE_PASSWORD"), "private")
+            self.assertIn("AGENT_BRIDGE_BASE_URL", peer.previous["derived"])
+            backend = self.record("backend")
+            write_text(backend.path, backend.text.replace("SERVER_PORT=" + backend.value("SERVER_PORT"),
+                                                          "SERVER_PORT=16700"))
+            self.command("update", "agent")
+            self.assertIn(":16700", self.record("agent").value("AGENT_BRIDGE_BASE_URL"))
+
+    def test_login_inputs_follow_session_owner_only(self):
+        items = [setting("AUTH_LOGIN_MODE", sensitive=False, kind="string", derive="login_mode"),
+                 setting("XJ_ENTRY_ENABLED", sensitive=False, kind="boolean"),
+                 setting("XJ_PUBLIC_KEY_FILE", sensitive=False, kind="file", required="optional")]
+        os.environ.update(AUTH_LOGIN_MODE="xinjing", XJ_ENTRY_ENABLED="true", XJ_PUBLIC_KEY_FILE="key.pem")
+        for mode in ("local", "xinjing"):
+            self.generate("python-react", ["agent"], {
+                "backend": items, "agent": [dict(i, when={"light": ["true"]}) for i in items]
+            }, login_mode=mode)
+            for role in ("backend", "agent", "frontend"):
+                with self.subTest(mode=mode, role=role):
+                    rec = self.record(role)
+                    owner = role == "backend" and mode == "xinjing"
+                    self.assertEqual("XJ_PUBLIC_KEY_FILE" in self.app["blockers"](rec), owner)
+                    with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stdout=b"")) as run:
+                        self.app["invoke"](rec, "start")
+                    for key in ("AUTH_LOGIN_MODE", "XJ_ENTRY_ENABLED", "XJ_PUBLIC_KEY_FILE"):
+                        self.assertEqual(key in run.call_args.kwargs["env"], owner)
+
     def test_nonsecret_receipt_cannot_hide_removed_dependencies(self):
         self.generate("react-frontend")
         rec = self.record("frontend")
