@@ -209,7 +209,7 @@ def _export_python_backend(root: Path, dest: Path, spec: dict, manifest: dict) -
     for test in ("smoke/test_app_bootstrap.py", "unit/test_observability_config.py", "unit/test_config.py"):
         _edit(dest / "tests" / test, {'"python-backend-template"': f'"{name}"'})
     _edit(dest / "tests/unit/test_config.py", {'"python_react_template"': f'"{namespace}"'})
-    _sub(dest / "tests/unit/test_config.py", r'"APP__SERVICE_VERSION", "[^"]+"', f'"APP__SERVICE_VERSION", "{version}"')
+    _sub(dest / "tests/unit/test_config.py", r'"APP_SERVICE_VERSION", "[^"]+"', f'"APP_SERVICE_VERSION", "{version}"')
     for test in ("integration/test_readiness.py", "unit/test_http_metrics.py"):
         _edit(dest / "tests" / test, {'"python_react_template_': f'"{namespace}_'})
 

@@ -121,7 +121,7 @@ def project_plan(target: Path, name: str, base: str | None = None, capabilities=
         raise ValueError("不能重复选择同一能力")
     roles = _resolve_roles(base, frontend, backend, capabilities, legacy_base)
     if roles.get("backend") == "python-backend" and len(project_id + "-backend") > 128:
-        raise ValueError("Python 应用 --project-id 最多 120 个字符，追加 -backend 后 APP__SERVICE_NAME 最多 128 个字符")
+        raise ValueError("Python 应用 --project-id 最多 120 个字符，追加 -backend 后 APP_NAME 最多 128 个字符")
     web = "frontend" in roles
     if not web and public_path is not None:
         raise ValueError("无前端不能传入 --public-path")

@@ -44,6 +44,7 @@ def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
             export_agent(root, sources["agent"], manifest)
         if "startup" in manifest:
             startup.apply_identity(root / parts[role]["dir"], manifest, role, declarations[role], write=True)
+            startup.protect_build_context(root / parts[role]["dir"])
     standards.merge(root, sources.get("app"), manifest, old_groups)
     directories = [root / parts[role]["dir"] for role in roles]
     standards.relocate(root, directories)

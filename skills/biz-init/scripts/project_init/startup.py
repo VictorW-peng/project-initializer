@@ -111,13 +111,6 @@ def apply_identity(directory, plan, role, declaration, *, write=False):
     if write:
         write_json(directory / "startup.json", expected)
         write_text(example, sample)
-        # Last matching Docker rule wins. Apply to each actual build context.
-        for path in [directory / ".dockerignore", *directory.glob("*.dockerignore")]:
-            check_path(path)
-            rules = ".env*\n!.env.example\n**/.env*\n**/.startup\n**/.runtime\n**/*.key\n**/*.pem\n**/build.env\n"
-            original = read_text(path) if path.exists() else ""
-            if not original.endswith(rules):
-                write_text(path, original.rstrip() + "\n" + rules)
     elif declaration != expected or read_text(example) != sample:
         raise ValueError(f"{role} startup.json 派生字段或 .env.example 不匹配")
     project = plan["project"]["id"]
@@ -140,37 +133,13 @@ def apply_identity(directory, plan, role, declaration, *, write=False):
         }[item["derive"]]
         error = f"{role}/{item['path']} {field} 身份不符或模板标记缺失"
         text = read_text(path)
-        if path.name.startswith(".env"):
-            if field not in {"PROJECT_ID", "AGENT_ID", "AGENT_BRIDGE_APP_ID", "APP__SERVICE_NAME",
-                             "DATABASE_URL", "DATABASE_USERNAME", "DATABASE__URL", "CACHE_KEY_PREFIX",
-                             "REDIS_KEY_PREFIX", "OBSERVABILITY__METRICS_NAMESPACE", "OBSERVABILITY__SERVICE_NAME",
-                             "SPRING_APPLICATION_NAME"}:
-                raise ValueError(error)
-            slots = list(re.finditer(r"(?m)^" + re.escape(field) + r"=(.*)$", text))
-            if len(slots) != 1:
-                raise ValueError(error)
-            slot = slots[0]
-            value = slot[1]
-            database_url = field in ("DATABASE_URL", "DATABASE__URL")
-            if write and value != replacement:
-                if database_url:
-                    value = re.sub(r"/" + re.escape(old) + r"(?=[?#]|$)", "/" + replacement, value)
-                elif value == old:
-                    value = replacement
-                text = text[:slot.start(1)] + value + text[slot.end(1):]
-            if database_url:
-                if not re.search(r"/" + re.escape(replacement) + r"(?=[?#]|$)", value):
-                    raise ValueError(error)
-            elif value != replacement:
-                raise ValueError(error)
-        else:
-            if (not re.fullmatch(r"[A-Za-z0-9_./:-]{3,}", old)
-                    or not re.search("template|app_service_platform|REPLACE_WITH", old, re.I)):
-                raise ValueError(error)
-            if write and old != replacement:
-                text = re.sub(r"(?<![A-Za-z0-9_-])" + re.escape(old) + r"(?![A-Za-z0-9_-])",
-                              lambda _: replacement, text)
-            value = text
+        if (not re.fullmatch(r"[A-Za-z0-9_./:-]{3,}", old)
+                or not re.search("template|app_service_platform|REPLACE_WITH", old, re.I)):
+            raise ValueError(error)
+        if write and old != replacement:
+            text = re.sub(r"(?<![A-Za-z0-9_-])" + re.escape(old) + r"(?![A-Za-z0-9_-])",
+                          lambda _: replacement, text)
+        value = text
         if replacement not in value or (old not in replacement and old in value):
             raise ValueError(error)
         if write:
@@ -194,3 +163,13 @@ def synchronize(root, plan):
     if any(r.blocked for r in records.values()):
         raise ValueError("公开变更已完成，本机配置存在冲突，请用 dev update 核对")
     return [event for rec in records.values() for event in rec.events]
+
+
+def protect_build_context(directory):
+    # Last matching Docker rule wins. Apply to each actual build context.
+    for path in [directory / ".dockerignore", *directory.glob("*.dockerignore")]:
+        check_path(path)
+        rules = ".env*\n!.env.example\n**/.env*\n**/.startup\n**/.runtime\n**/*.key\n**/*.pem\n**/build.env\n"
+        original = read_text(path) if path.exists() else ""
+        if not original.endswith(rules):
+            write_text(path, original.rstrip() + "\n" + rules)

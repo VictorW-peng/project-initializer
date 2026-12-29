@@ -237,7 +237,12 @@ def plan_local(root, plan, declarations, env="local", process=None, *, apply=Fal
     guard(root, plan)
     records = {role: Local(root, plan, role, data, env, process or {})
                for role, data in declarations.items()}
-    ports = {role: rec.value("SERVER_PORT", process=False) for role, rec in records.items()}
+    ports = {k: str(v["ports"]["http"]) for k, v in plan["components"].items()}
+    for role, rec in records.items():
+        stored = rec.values.get("SERVER_PORT")
+        if stored and stored != rec.previous.get("derived", {}).get("SERVER_PORT") and valid_value(
+                rec.items["SERVER_PORT"], stored):
+            ports[role] = stored
     for rec in records.values():
         rec.compare(ports)
     link(records, plan, prepare=apply and env == "local")

@@ -187,6 +187,7 @@ def _startup_changes(trees, spec, manifest, role, target):
             startup.parse(json.dumps(declaration), spec["id"], startup.schema())
             if modern:
                 startup.apply_identity(folder, manifest, role, declaration, write=True)
+                startup.protect_build_context(folder)
             data[version] = declaration
     current = data.get("target", {})
     baseline = data.get("base", {})
