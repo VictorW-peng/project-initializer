@@ -141,6 +141,55 @@ class Generated(unittest.TestCase):
         self.assertIn("已跟踪", result)
         self.assertNotIn("must-never-export", result)
 
+    def test_root_git_diagnostics_are_actionable_and_redacted(self):
+        folder = self.new()
+        private = folder / ".env.local"
+        private.write_text("SECRET=never-log-this")
+        ignore = self.root / ".gitignore"
+        original = ignore.read_bytes()
+
+        def check(reason, message, path, **environment):
+            index = git(self.root, "ls-files", "--stage")
+            for action in ("update", "check", "start"):
+                for output in (["--json"], []):
+                    with self.subTest(action=action, reason=reason, output=output):
+                        result = subprocess.run([sys.executable, "-B", self.root / "scripts/startup.py",
+                                                 action, *output], cwd=self.root, env=dict(self.env, **environment),
+                                                capture_output=True, encoding="utf8")
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stderr, "")
+                        text = result.stdout
+                        if output:
+                            data = json.loads(text)
+                            self.assertEqual(data["error"], reason)
+                            text = data["reason"]
+                        self.assertIn(message, text)
+                        if path:
+                            self.assertIn(path, text)
+                        self.assertNotIn("never-log-this", text)
+                        self.assertNotIn(str(self.root), text)
+            self.assertEqual(private.read_text(), "SECRET=never-log-this")
+            self.assertEqual(index, git(self.root, "ls-files", "--stage"))
+
+        check("git_unavailable", "Git 检查失败", None, PATH="")
+        ignore.write_bytes(original + b"\n!.env.local\n")
+        check("not_ignored", "未忽略", ".env.local")
+        ignore.write_bytes(original)
+        git(self.root, "add", "-f", ".env.local")
+        check("tracked_private", "已跟踪", ".env.local")
+        unknown = folder / ".env.0never-log-this"
+        unknown.write_text("private")
+        git(self.root, "add", "-f", unknown.name)
+        with self.assertRaisesRegex(ValueError, "^私有路径 已跟踪") as blocked:
+            from project_init.environment import guard
+            guard(self.root, json.loads((self.root / "project-manifest.json").read_bytes()))
+        self.assertNotIn("never-log-this", str(blocked.exception))
+
+    def test_doctor_rejects_project_without_git(self):
+        self.new()
+        (self.root / ".git").rename(self.root.parent / "detached-index")
+        self.assertIn("Git 根目录无效", self.call("doctor", self.root, code=1))
+
     def test_nested_ignore_failure_and_git_failure(self):
         folder = self.new("monorepo")
         self.assertIn("services/backend/.env.example", git(self.root, "ls-files"))

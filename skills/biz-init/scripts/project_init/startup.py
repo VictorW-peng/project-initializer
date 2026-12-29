@@ -69,7 +69,7 @@ def describe(plan, roles, declarations):
     return report
 
 
-def inspect(root, plan, report):
+def inspect(root, plan, report, *, staged=False):
     if "startup" not in plan:
         if (root / "scripts/startup.py").exists():
             raise ValueError("项目启动标识缺失，核对清单与模板版本")
@@ -78,7 +78,7 @@ def inspect(root, plan, report):
     if plan["startup"].get("schema_version") != 2:
         report.warnings.append("旧版启动协议，仅可只读检查和比较差异")
         return
-    if (root / ".git").exists():
+    if not staged:
         guard(root, plan)
     from .compose import compose, binding, file_override, PREPARE
     for name, env in (("compose.yaml", "production"), ("compose.dev.yaml", "local")):

@@ -112,7 +112,7 @@ class DevelopmentComposeTests(CommandCase):
             write_text(compose, original.replace(before, after))
             report = doctor.Report()
             with self.assertRaises(ValueError):  # No upstream declarations in this fixture.
-                startup.inspect(self.root, plan, report)
+                startup.inspect(self.root, plan, report, staged=True)
             self.assertIn("compose.dev.yaml", "".join(report.errors))
 
     @unittest.skipUnless(os.getenv("PROJECT_INIT_DEVELOPMENT_SOURCES"), "需要公开开发阶段来源")

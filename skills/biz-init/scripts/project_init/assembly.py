@@ -63,24 +63,25 @@ def export(root, manifest, sources, roles, old_groups=(), *, progress=None):
     write_json(root / MANIFEST, manifest)
 
 
-def require_valid(root):
-    report = doctor.inspect(root)
+def require_valid(root, *, staged=False):
+    report = doctor.inspect(root, staged=staged)
     if report.errors:
         raise ValueError("\n".join(report.errors))
     return report
 
 
 def _move_new_project(root, target):
-    try:
-        root.rename(target)
-    except PermissionError as exc:
-        # Windows can briefly deny a directory rename just after validation.
-        if getattr(exc, "winerror", None) != 5:
-            raise
-        time.sleep(0.2)
-        if os.path.lexists(target):
-            raise
-        root.rename(target)
+    # Windows may briefly deny a rename even after the first retry.
+    for delay in (0.2, 0.4, 0.8, None):
+        try:
+            root.rename(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 5 or delay is None:
+                raise
+            time.sleep(delay)
+            if os.path.lexists(target):
+                raise
 
 
 def create(target, manifest, configs, no_commit, *, progress=None):
@@ -99,7 +100,7 @@ def create(target, manifest, configs, no_commit, *, progress=None):
         root_assets.render(root, manifest)
         if progress:
             progress("check")
-        require_valid(root)
+        require_valid(root, staged=True)
         empty_target(target)
         if target.exists():
             for item in root.iterdir():

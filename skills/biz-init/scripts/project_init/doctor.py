@@ -306,12 +306,12 @@ def inspect_component(root, role, part, m, visible, report):
         return
 
 
-def inspect(root: Path) -> Report:
+def inspect(root: Path, *, staged=False) -> Report:
     report = Report()
     errors = report.errors
     try:
         m = read_manifest(root)
-        startup.inspect(root, m, report)
+        startup.inspect(root, m, report, staged=staged)
         if m.get("startup", {}).get("schema_version") != 2:
             report.warnings.append("旧工程仅检查公开清单，不读取环境文件")
             return report

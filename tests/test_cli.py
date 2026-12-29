@@ -37,13 +37,13 @@ def agent_source(directory):
 
 
 class CommandTests(CommandCase):
-    def test_windows_rename_retries_once_without_overwriting(self):
+    def test_windows_rename_retries_transient_errors_without_overwriting(self):
         denied = PermissionError()
         denied.winerror = 5
         staged = self.work / "staged"
-        with patch("project_init.assembly.time.sleep"), patch.object(Path, "rename", side_effect=[denied, None]) as move:
+        with patch("project_init.assembly.time.sleep"), patch.object(Path, "rename", side_effect=[denied, denied, None]) as move:
             assembly._move_new_project(staged, self.root)
-            self.assertEqual(move.call_count, 2)
+            self.assertEqual(move.call_count, 3)
         with patch("project_init.assembly.time.sleep", side_effect=lambda _: self.root.mkdir()), \
                 patch.object(Path, "rename", side_effect=denied) as move:
             with self.assertRaises(PermissionError):

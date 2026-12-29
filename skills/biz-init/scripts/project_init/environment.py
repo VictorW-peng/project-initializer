@@ -25,6 +25,20 @@ def checked(root, relative):
     return path
 
 
+class GitBoundaryError(ValueError):
+    """Only fixed diagnostics and known project paths may cross the CLI boundary."""
+
+    def __init__(self, code, name=None):
+        self.code = code
+        messages = {
+            "git_unavailable": "Git 检查失败，请检查 Git 安装、命令路径和当前项目索引",
+            "git_root": "Git 根目录无效，源码部署请使用原生部署入口",
+            "tracked_private": f"{name or '私有路径'} 已跟踪，请核查索引与历史后人工处理",
+            "not_ignored": f"{name} 未忽略，请修复对应 .gitignore",
+        }
+        super().__init__(messages[code])
+
+
 def guard(root, plan):
     """Check the real index and effective ignore rules even before private files exist."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -36,11 +50,11 @@ def guard(root, plan):
         except OSError:
             proc = None
         if proc is None or proc.returncode not in codes:
-            raise ValueError("Git 检查失败，请检查 Git 和当前项目索引") from None
+            raise GitBoundaryError("git_unavailable") from None
         return proc.stdout
 
     if not (root / ".git").exists() or run("rev-parse", "--show-prefix").strip():
-        raise ValueError("Git 根目录无效，源码部署请使用原生部署入口")
+        raise GitBoundaryError("git_root")
     paths = []
     for folder in dict.fromkeys([".", *(p["dir"] for p in plan["components"].values())]):
         for name in (".env", ".env.local", ".env.test", ".env.production",
@@ -57,12 +71,13 @@ def guard(root, plan):
         path = Path(os.fsdecode(raw))
         if any(p.casefold() in {".startup", ".runtime"} or
                (p.casefold().startswith(".env") and p != ".env.example") for p in path.parts):
-            raise ValueError(f"{path.as_posix()} 已跟踪，请核查索引与历史后人工处理")
+            name = path.as_posix()
+            raise GitBoundaryError("tracked_private", name if name in paths else None)
     data = b"".join(os.fsencode(p) + b"\0" for p in paths)
     ignored = run("check-ignore", "--no-index", "-z", "--stdin", data=data, codes=(0, 1))
     missing = set(paths) - {os.fsdecode(p) for p in ignored.split(b"\0")}
     if missing:
-        raise ValueError(f"{sorted(missing)[0]} 未忽略，请修复对应 .gitignore")
+        raise GitBoundaryError("not_ignored", min(missing))
 
 
 def derived(plan, role, env, ports=None):

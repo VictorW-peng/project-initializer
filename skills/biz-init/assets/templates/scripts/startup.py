@@ -19,7 +19,7 @@ import time
 import warnings
 
 from startup_contract import DB_KEYS, environment, load, unique, valid_value
-from environment import commit, Local, checked, guard, link, read, sync, applicable, replace, encode
+from environment import GitBoundaryError, commit, Local, checked, guard, link, read, sync, applicable, replace, encode
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAN = {}  # @PLAN@
@@ -123,6 +123,8 @@ def main():
 def dispatch():
     try:
         code, result = main()
+    except GitBoundaryError as exc:
+        code, result = 1, {"error": exc.code, "reason": str(exc)}
     except ProtocolError:
         code, result = 2, {"reason": "参数、APP_ENV 或声明协议无效，请核对 dev help 和模板版本"}
     except (OSError, ValueError, TypeError, KeyError, EOFError, getpass.GetPassWarning, subprocess.SubprocessError):
