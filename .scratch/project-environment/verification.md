@@ -32,4 +32,22 @@ Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_envi
 
 ## 08
 
-待验。
+### 分阶段联验
+
+下列记录补充 01–07 早期结果。各轮使用当时的模板提交，不代表最终版本全矩阵重跑。初始化器范围 `918097a..713ce6c`，执行环境为 Windows、Python 3.13.9、Windows PowerShell 5.1 和 Git Bash。
+
+| 验收 | 可复核的本仓证据 | 仍需独立验证 |
+| --- | --- | --- |
+| A1、R2-3 | 02、05 的公开树与 Compose 测试。修正 Java 应用名、Python 环境键、React 代理锚点。开发选 development，部署只引用镜像。平台另报 WSL 合并通过 | 镜像逐层、正式发布包、真实容器启停及外部目标挂载 |
+| A2、R2-2、R2-3 | 应用 `3782c5d`、Agent `d4e1e42`，按 `461de99` 修正生成脚本。Java、Python 分别配 React 和 Agent，另测轻量 Agent。各用一个平台专库，后端先行再由 Agent 准备，同组目标文件的数据库标识一致 | 反向登记、预建域、历史漂移、只读冷启动和 systemd 由平台与模板侧联验 |
+| A3、R2-1、R2-2、R2-4 | 使用预置目标、本机回环动态端口和进程注入，首管文件仅交给负责服务的 prepare。开发准备与常驻挂载路径一致，权限分开 | 交互内网确认与取消、断连并发、中断恢复和跨容器路由 |
+| A4 | `b6f49ae` 和 `6bf1c34` 六份真实声明校验。芯境五种宿主分别核对本地登录和芯境登录。轻量缺省首访策略和一次 Windows 改名拒绝在修复后单独重跑通过 | 真实 Oracle、TLS、跨入口逐值对照与部门网络 |
+| A5 | 应用 `f3de5ad`、Agent `6bf1c34`，设置 PROJECT_INIT_PAIRED_SOURCES 后执行 `test_environment_integration`。Java、Python 两种宿主均完成甲追加、乙拉取、各自同步，保留自定义 Docker 过滤、各自密码及端口，桥接随动。升级差异组 16 项通过 | 两份克隆同时启动、自然语言入口实装 |
+| A6、R2-4 | 三个专库项目在 `/tools/` 下执行 `dev.ps1 start local -services agent -json`。核对依赖、check、status、重复启动复用 PID、stop 及停止状态。IDE 识别用回环替身。见下方 React 记录 | 真正的 IDE 进程、Linux 原生、整组 UI 登录、模型和对话 |
+| A7 | `713ce6c` 的 `test_environment.Generated.test_root_git_diagnostics_are_actionable_and_redacted`。平铺项目三种 Git 失败 × update、check、start × 文本和 JSON，18 例均拒绝且区分原因。索引和文件不变，未知私有文件名不输出。正常提交树、缺 Git 根及子目录忽略另测 | 原用户工作区具体报错原因未复现，不推断 |
+
+### 复验与限制
+
+- 新建纯 React 项目用应用 `b6f49ae`，公开路径 `/tools/`。PS 7 的模块路径传给 Windows PowerShell 5.1 后，安装已完成却找不到 Get-FileHash。隔离模块路径后离线安装通过。首次安装后一次根健康探针失败，受管停止成功。再次启动、同一 PID 复用、检查和停止均通过。首次探针失败原因仍未定位，不放宽身份验证。
+- `54537ce` 的脚本改动和 Git 根目录保护在提交前运行 55 项通过，新增 Git 诊断后针对性复验 12 项通过。两组有重复，不合计为完整套件。未修改已安装 Skill，未推送、发布、迁移存量或操作生产。真实服务已停止，平台负责专库回收。
+- 本仓[开发自审](self-review.md)与平台独立评审分开。

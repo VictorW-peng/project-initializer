@@ -13,4 +13,4 @@ Status: ready-for-agent
 
 ## 证据
 
-待验。执行记录见[验证记录](../verification.md#02)。
+本仓验证及待验范围见[验证记录](../verification.md#02)及[组合复验](../verification.md#08)。
