@@ -48,6 +48,11 @@ def guard(root, plan):
                      *(f".startup/sync-{e}.json" for e in ENVIRONMENTS), ".runtime/receipts.json",
                      *(f".startup/targets/{e}.json" for e in ENVIRONMENTS)):
             paths.append(checked(root, Path(folder) / name).relative_to(root).as_posix())
+    for role in plan["components"]:
+        for env_name in ENVIRONMENTS:
+            for kind in ("dependencies", "inputs"):
+                name = f".runtime/{role}-{env_name}-{kind}.json"
+                paths.append(checked(root, name).relative_to(root).as_posix())
     for raw in run("ls-files", "--cached", "-z").split(b"\0"):
         path = Path(os.fsdecode(raw))
         if any(p.casefold() in {".startup", ".runtime"} or
@@ -79,6 +84,8 @@ def derived(plan, role, env, ports=None):
                   login_mode=app.get("login_mode", "local"), agent_prefix="/api/agent" if light else "/api",
                   agent_auth="development" if env == "local" and not (bridge or light) else "required",
                   bridge_cookie=f"app_session_{project_id}-backend_{env}")
+    if values["database_type"] == "sqlite" and env != "local":
+        values["database_type"] = "postgresql"
     if env == "local":
         if "frontend" in parts:
             suffix = "" if str(ports["frontend"]) == "80" else ":" + str(ports["frontend"])
@@ -258,8 +265,10 @@ def updated(rec):
     text = rec.text
     for key, value in rec.edits.items():
         line = "# " + key + "=" if value is None else assignment(key, value)
-        text, count = re.subn(rf"(?m)^(?:[ \t]*{key}[ \t]*=|# {key}=)[^\r\n]*",
-                              lambda _: line, text, count=1)
+        pattern = rf"(?m)^[ \t]*{key}[ \t]*=[^\r\n]*"
+        if not re.search(pattern, text):
+            pattern = rf"(?m)^# {key}=[^\r\n]*"
+        text, count = re.subn(pattern, lambda _: line, text, count=1)
         if not count:
             if text and not text.endswith("\n"):
                 text += newline
@@ -353,13 +362,16 @@ def _write_changes(root, plan, records):
         journal.unlink()
 
 
-def sync(root, plan, declarations, apply=False, process=None):
+def sync(root, plan, declarations, apply=False, process=None, *, selected=None):
     records = plan_local(root, plan, declarations, process=process, apply=apply)
     if apply:
-        pending = list(records.values())
+        selected = set(records) if selected is None else set(selected)
+        pending = [rec for role, rec in records.items() if role in selected]
         # Only create missing deployment files. Never synchronize existing deployment inputs.
         for env in ("test", "production"):
             for role, data in declarations.items():
+                if role not in selected:
+                    continue
                 folder = Path(plan["components"][role]["dir"])
                 if checked(root, folder / (".env." + env)).exists():
                     continue
@@ -367,7 +379,8 @@ def sync(root, plan, declarations, apply=False, process=None):
                 rec.compare(None)
                 rec.missing()
                 pending.append(rec)
-        commit(root, plan, pending)
+        if not any(rec.blocked for rec in records.values()):
+            commit(root, plan, pending)
     return records
 
 

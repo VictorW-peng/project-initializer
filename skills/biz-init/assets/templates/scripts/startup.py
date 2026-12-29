@@ -165,7 +165,7 @@ def declarations():
 
 def resolve(role, data, args):
     setting = role.upper() + "_APP_ENV_FILE"
-    external = os.environ.get(setting, os.environ.get("APP_ENV_FILE"))
+    external = os.environ.get(setting, os.environ.get("APP_ENV_FILE") if role in args.roles else None)
     if "APP_ENV_FILE" in os.environ and len(args.roles) > 1:
         raise ProtocolError("use per-service files")
     folder = checked(ROOT, PLAN["components"][role]["dir"])
@@ -350,7 +350,7 @@ def check_or_install(rec, action):
     item = dict(state="ok", missing=problems, tools=tools(rec), database="unverified",
                 login="unverified", chat="unverified",
                 model="unconfigured" if any(e["status"] == "deferred" for e in rec.events) else "unverified")
-    if rec.blocked or item["tools"]:
+    if rec.blocked or item["tools"] or (problems and action in ("start", "restart")):
         item.update(state="failed", dependencies="unverified")
     else:
         item["dependencies"] = install(rec, action == "check")
@@ -475,10 +475,16 @@ def run(args):
             if read(runtime(rec, "inputs")) != encode(inputs(rec)):
                 state["state"] = "restart_required"
     pending = [k for k in roles if not states or states[k]["state"] == "stopped"]
+    # Include the other end of an explicit shared binding in the comparison.
+    # It must never inherit a scoped external file or become a service to launch.
+    peers = {"backend", "agent"} if PLAN["wiring"].get("agent_bridge") else set(PLAN["startup"]["shared_database"])
+    if peers.intersection(roles):
+        for peer in peers.difference(roles):
+            records[peer] = resolve(peer, docs[peer], args)
     if pending and action != "check" and args.env == "local":
-        writable = {k: docs[k] for k in roles if records[k].external is None}
-        if writable:
-            planned = sync(ROOT, PLAN, writable, apply=True, process=os.environ)
+        writable = {k: docs[k] for k in records if records[k].external is None}
+        if writable.keys() & set(roles):
+            planned = sync(ROOT, PLAN, writable, apply=True, process=os.environ, selected=roles)
             changes.extend(e for r in planned.values() for e in r.events)
             for role, rec in planned.items():
                 records[role] = resolve(role, docs[role], args)
@@ -487,7 +493,7 @@ def run(args):
     if (pending and action != "check" and args.env == "local" and not args.json
             and sys.stdin.isatty() and sys.stderr.isatty() and not any(r.blocked for r in records.values())):
         collect(records, pending)
-        records = {k: resolve(k, docs[k], args) for k in roles}
+        records = {k: resolve(k, docs[k], args) for k in records}
         link(records, PLAN)
     for role in pending:
         rec = records[role]

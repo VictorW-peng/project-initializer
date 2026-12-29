@@ -42,11 +42,11 @@ def describe(plan, roles, declarations):
         data = declarations.get(role)
         if data is None:
             part = plan["components"][role]
-            database = part["template"] in ("java-backend", "python-backend") or (
-                role == "agent" and app.get("session_owner") == "agent")
+            database = plan["startup"]["storage"].get(role)
             report[role] = {"verified": False, "reason": "未拉取来源，执行前核对模板声明",
                             "identity": plan["project"]["id"] + "-" + role,
-                            "resources": ["PostgreSQL 专库、账号与授权"] if database else []}
+                            "resources": ["PostgreSQL 专库、账号与授权"] if database == "postgresql" else (
+                               ["Oracle 服务名、schema 与 DBA 授权"] if database == "oracle" else [])}
             continue
         db = data["database"]
         owner = app.get("session_owner", "none")
@@ -54,7 +54,7 @@ def describe(plan, roles, declarations):
         fixed = {"role": role, "light": str(owner == "agent").lower(), "session_owner": owner,
                  "bridge": str(bool(plan["wiring"].get("agent_bridge"))).lower(),
                  "login_mode": app.get("login_mode", "local"),
-                 "storage": "sqlite" if sqlite else "postgresql" if db else "none"}
+                 "storage": plan["startup"]["storage"].get(role, "none")}
         report[role] = {
             "verified": True, "identity": plan["project"]["id"] + "-" + role, "tools": data["tools"],
             "database": "sqlite" if sqlite else plan["startup"]["storage"].get(role),

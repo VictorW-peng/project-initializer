@@ -3,6 +3,7 @@ from pathlib import Path
 
 from project_init.common import read_json, write_json
 from project_init.source import git
+from project_init.plan import startup_plan
 from test_cli import CommandCase
 
 
@@ -30,7 +31,7 @@ class StartupCLI(CommandCase):
         write_json(self.spec, {"schema_version": 2})
         output = self.cli(*self.args, "--dry-run")
         plan = json.loads(output[output.index("{"):])
-        self.assertEqual(plan["startup"]["schema_version"], 1)
+        self.assertEqual(plan["startup"]["schema_version"], 2)
         self.assertEqual(plan["requirements"]["backend"]["tools"][0]["version"], "3.13.x")
         self.commit()
         self.assertIn("startup.json", self.cli(*self.args, "--dry-run", ok=False))
@@ -51,45 +52,32 @@ class StartupCLI(CommandCase):
 
     def test_derive_and_check_known_fields_in_all_environments(self):
         from project_init.startup import apply_identity
-        for project in ("quality-hub", "another"):
-            plan = {"project": {"id": project}, "components": {"backend": {"template": "python-backend"}}}
-            declaration = {"identity": []}
-            for env in ("local", "test", "production"):
-                anchor = "app_service_platform_" + env
-                name = ".env." + env
-                (self.work / name).write_text(f"DATABASE__URL=postgresql://db/{anchor}\nISSUER={anchor}\n")
-                declaration["identity"].append({"path": name, "field": "DATABASE__URL",
-                                                "derive": "database_name", "expected": anchor})
-            apply_identity(self.work, plan, "backend", declaration, write=True)
-            apply_identity(self.work, plan, "backend", declaration)
-            for env in ("local", "test", "production"):
-                text = (self.work / (".env." + env)).read_text()
-                self.assertIn("db/" + project.replace("-", "_") + "_" + env, text)
-                self.assertIn("ISSUER=app_service_platform_" + env, text)
-            (self.work / ".env.test").write_text("DATABASE__URL=postgresql://db/app_service_platform_test")
-            with self.assertRaisesRegex(ValueError, "DATABASE__URL"):
-                apply_identity(self.work, plan, "backend", declaration)
-
-    def test_project_id_is_an_exact_slot_even_if_template_contains_name(self):
-        from project_init.startup import apply_identity
-        from project_init.common import write_text
-        path = self.work / ".env.local"
-        data = {"identity": [dict(path=path.name, field="PROJECT_ID", derive="project_id",
-                                  expected="java-backend-template")]}
-        plan = {"project": {"id": "java"}}
-        write_text(path, "PROJECT_ID=java-backend-template")
-        apply_identity(self.work, plan, "backend", data, write=True)
-        self.assertEqual(path.read_text().strip(), "PROJECT_ID=java")
-        write_text(path, "PROJECT_ID=java-other")
-        with self.assertRaisesRegex(ValueError, "PROJECT_ID"):
+        from project_init.plan import project_plan
+        from test_startup_scripts import declaration
+        for project in ("quality-hub", "java"):
+            plan = project_plan(self.work, "Demo", "python-backend", project_id=project)
+            plan["startup"] = startup_plan(plan)
+            spec = declaration("python-backend", [])
+            private = self.work / ".env.local"
+            private.write_text("ISSUER=untouched")
+            apply_identity(self.work, plan, "backend", spec, write=True)
+            data = read_json(self.work / "startup.json")
             apply_identity(self.work, plan, "backend", data)
+            values = {i["key"]: i["defaults"] for i in data["inputs"]}
+            for env, suffix in (("local", "local"), ("test", "test"), ("production", "prod")):
+                self.assertEqual(values["PROJECT_ID"][env], project)
+                self.assertEqual(values["DATABASE_NAME"][env], project.replace("-", "_") + "_" + suffix)
+            self.assertEqual(private.read_text(), "ISSUER=untouched")
+            values["PROJECT_ID"]["local"] = project + "-other"
+            with self.assertRaisesRegex(ValueError, "startup.json"):
+                apply_identity(self.work, plan, "backend", data)
 
     def test_add_preview_lists_only_new_requirements(self):
         from project_init.plan import MANIFEST, project_plan
         from test_cli import agent_source
         plan = project_plan(self.root, "Demo", "java-backend", project_id="previous")
         plan["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": None}
-        plan["startup"] = {"schema_version": 1}
+        plan["startup"] = startup_plan(plan)
         write_json(self.root / MANIFEST, plan)
         agent_source(self.work / "agent")
         write_json(self.sources, {"agent": {"local_path": str(self.work / "agent")}, "source_mode": "local"})
@@ -99,7 +87,7 @@ class StartupCLI(CommandCase):
         self.assertIn("AGENT_BRIDGE_TOKEN", data["requirements"]["new_configuration"])
         self.assertNotIn("backend", data["requirements"])
         self.assertIn("business:agent:use", data["requirements"]["manual_permissions"])
-        self.assertEqual(data["requirements"]["agent"]["database"], "sqlite")
+        self.assertEqual(data["requirements"]["agent"]["database"], "postgresql")
         write_json(self.sources, {"app": {"local_path": str(self.app)}, "source_mode": "local"})
         data = json.loads(self.cli("add", "algorithm", "--target", self.root, "--dry-run", "--sources", self.sources))
         self.assertNotIn("migration", data["requirements"])
@@ -122,13 +110,13 @@ class StartupCLI(CommandCase):
         base = git(self.app, "rev-parse", "HEAD")
         plan = project_plan(self.root, "Demo", "python-backend", project_id="previous")
         plan["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": base}
-        plan["startup"] = {"schema_version": 1}
+        plan["startup"] = startup_plan(plan)
         plan["components"]["backend"]["source_commit"] = base
         write_json(self.root / MANIFEST, plan)
         component = self.root / "services/backend"
         write_json(component / "startup.json", spec)
         write_text(component / revision, "initial")
-        spec["inputs"] = [setting("NEW_SECRET")]
+        spec["inputs"].append(setting("NEW_SECRET"))
         spec["database"]["revisions"] = [dict(domain="app", **{"from": "one", "to": "two"})]
         write_json(folder / "startup.json", spec)
         for script in scripts:
@@ -150,7 +138,7 @@ class StartupCLI(CommandCase):
         from test_startup_scripts import declaration
 
         plan = project_plan(self.root, "Demo", "react-frontend", ["agent"], project_id="demo", agent_entries=["api"])
-        plan["startup"] = {"schema_version": 1}
+        plan["startup"] = startup_plan(plan)
         plan["sources"]["repos"]["app"] = {"mode": "local", "ref": "main", "url": "", "commit": None}
         spec = declaration("agent", [])
         owned = "app/business/light/service.py"
@@ -204,14 +192,16 @@ class StartupCLI(CommandCase):
         self.assertFalse((component / removed).exists())
         target = git(self.app, "rev-parse", "HEAD")
         finalize = ["template-finalize", *args, "--commit", target]
-        write_json(component / "startup.json", read_json(folder / "startup.json"))
+        from project_init.startup import apply_identity
+        apply_identity(component, plan, "agent", read_json(folder / "startup.json"), write=True)
         self.cli(*finalize, ok=False)
         for path in (retained, customized):
             finalize.extend(["--verified-resolution", "services/agent/" + path])
         self.cli(*finalize, "--dry-run")
         write_json(component / "startup.json", spec)
         self.cli(*finalize, "--dry-run", ok=False)
-        write_json(component / "startup.json", read_json(folder / "startup.json"))
+        from project_init.startup import apply_identity
+        apply_identity(component, plan, "agent", read_json(folder / "startup.json"), write=True)
         write_text(component / customized, "<<<<<<< ours\n=======\n>>>>>>> theirs")
         self.cli(*finalize, "--dry-run", ok=False)
         write_text(component / customized, "merged")
@@ -240,7 +230,9 @@ class StartupCLI(CommandCase):
         from unittest.mock import patch
         from project_init.doctor import Report
         write_text(component / added, "new file")
-        with patch("project_init.template_diff.doctor.inspect", return_value=Report()) as inspect:
+        with patch("project_init.template_diff.doctor.inspect", return_value=Report()) as inspect, \
+                patch("project_init.template_diff.startup.local"):
+
             self.cli(*finalize)
             inspect.assert_called_once()
         self.assertEqual(read_json(self.root / MANIFEST)["components"]["agent"]["source_commit"], target)
