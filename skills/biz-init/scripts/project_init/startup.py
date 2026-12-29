@@ -178,3 +178,12 @@ def apply_identity(directory, plan, role, declaration, *, write=False):
             raise ValueError(error)
         if write:
             write_text(path, text)
+
+
+def local(root, plan, apply=False):
+    from .environment import sync
+    if plan.get("startup", {}).get("schema_version") != 2:
+        raise ValueError("仅支持 v2 新项目")
+    declarations = {role: load(root / part["dir"], part["template"], schema())
+                    for role, part in plan["components"].items()}
+    return sync(root, plan, declarations, apply=apply)

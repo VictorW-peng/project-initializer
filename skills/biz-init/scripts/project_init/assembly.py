@@ -109,6 +109,8 @@ def create(target, manifest, configs, no_commit, *, progress=None):
         progress("git")
     git(target, "init", "-q")
     report = require_valid(target)
+    if "startup" in manifest:
+        startup.local(target, manifest, apply=True)
     if not no_commit:
         try:
             git(target, "var", "GIT_AUTHOR_IDENT")
@@ -116,6 +118,7 @@ def create(target, manifest, configs, no_commit, *, progress=None):
         except ValueError:
             report.warnings.append("Git 身份未配置，文件已保留。请设置 user.name 和 user.email 后提交。")
         else:
+            require_valid(target)
             git(target, "add", "--all")
             require_valid(target)
             git(target, "commit", "-q", "-m", "chore: initialize project from platform templates",

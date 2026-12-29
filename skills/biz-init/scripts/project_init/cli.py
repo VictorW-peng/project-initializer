@@ -7,6 +7,7 @@ import sys
 
 from . import assembly, doctor, root_assets, startup, template_diff
 from .common import read_json
+from . import environment
 from .plan import AGENT_ENTRIES, BACKENDS, BASES, CAPABILITIES, FRONTENDS, derive_id, project_plan, startup_plan
 from .source import describe_sources, resolve, resolved_sources
 
@@ -38,6 +39,10 @@ def parser():
         cmd.add_argument("--sources", type=Path)
         cmd.add_argument("--dry-run", action="store_true")
         cmd.add_argument("--port", metavar="ROLE=PORT", action="append", default=[])
+    local = sub.add_parser("env", help="只读比较本机环境")
+    local.add_argument("target", type=Path, nargs="?", default=Path.cwd())
+    local.add_argument("--apply", action="store_true")
+    local.add_argument("--json", action="store_true")
     check = sub.add_parser("doctor", help="离线只读检查")
     check.add_argument("target", type=Path, nargs="?", default=Path.cwd())
     check.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
@@ -190,6 +195,13 @@ def preview(root, manifest, roles, configs, mode, *, old_standards=(), **flags):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.command == "env":
+            root = args.target.resolve()
+            plan = doctor.read_manifest(root)
+            records = startup.local(root, plan, args.apply)
+            changes = [event for r in records.values() for event in r.events]
+            print(json.dumps({"changes": changes}, ensure_ascii=False))
+            return int(any(r.blocked for r in records.values()))
         if args.command == "sources":
             print(json.dumps(describe_sources(args.sources), ensure_ascii=False, indent=2))
             return 0
@@ -266,5 +278,8 @@ def main(argv=None):
                 assembly.add(root, args.capability, port, configs, mode, args.agent_entries)
         return 0
     except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
-        print(f"ERROR {exc}", file=sys.stderr)
+        if args.command == "env" and not (isinstance(exc, ValueError) and type(exc) is ValueError):
+            print("ERROR 私有配置读取或写入失败，请核对编码、权限和同步记录", file=sys.stderr)
+        else:
+            print(f"ERROR {exc}", file=sys.stderr)
         return 1

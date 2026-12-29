@@ -12,7 +12,7 @@ test_environment.Generated 3 项通过。真实临时 Git 源含假私有文件�
 
 ## 03
 
-待验。
+test_environment、test_startup_contract 共 10 项通过。复现缺少 env 入口、未创建三环境、同库与共享令牌缺失、同步中断无法恢复。修复后在 Git 克隆、CRLF 手改与改名冲突、未跟踪私有状态、密钥丢失及重复执行通过。中断用待办记录模拟。
 
 ## 04
 

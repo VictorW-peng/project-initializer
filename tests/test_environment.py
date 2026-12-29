@@ -140,3 +140,84 @@ class Generated(unittest.TestCase):
         self.assertIn("v2", self.call("new", self.root, "--name", "Demo", "--base", "python-service",
                                       "--sources", self.sources, code=1))
         self.assertFalse(self.root.exists())
+
+    def test_private_plan_is_read_only_and_redacted(self):
+        folder = self.new()
+        path = folder / ".env.local"
+        path.write_bytes(b"# user\r\nBIZ_TITLE='abc#secret=1'\r\nUNKNOWN=hidden\r\n")
+        before = path.read_bytes()
+        output = self.call("env", self.root, "--json")
+        self.assertEqual(before, path.read_bytes())
+        self.assertNotIn("secret=1", output)
+        self.assertNotIn("hidden", output)
+        self.assertIn("rename", output)
+        self.assertIn("UNKNOWN", output)
+        self.assertTrue(json.loads(output)["changes"])
+
+    def test_clone_seed_rename_and_sync_twice(self):
+        folder = self.new()
+        for env in ("local", "test", "production"):
+            self.assertTrue((folder / (".env." + env)).exists(), env)
+        self.assertNotIn("127.0.0.1", (folder / ".env.production").read_text())
+        clone = self.base / "clone"
+        git(self.base, "clone", "-q", str(folder), str(clone))
+        path = clone / ".env.local"
+        self.assertFalse(path.exists())
+        self.call("env", clone, "--apply")
+        self.assertTrue(path.exists())
+        path.write_bytes(b"# user\r\nBIZ_TITLE='abc#secret=1'\r\nSERVER_PORT=5000\r\n")
+        output = self.call("env", clone, "--apply")
+        self.assertNotIn("secret=1", output)
+        first = path.read_bytes()
+        self.assertTrue(first.startswith(b"# user\r\nBIZ_LABEL='abc#secret=1'\r\nSERVER_PORT=5000\r\n"))
+        self.call("env", clone, "--apply")
+        self.assertEqual(first, path.read_bytes())
+        self.assertFalse(git(clone, "status", "--porcelain"))
+        path.write_bytes(first + b"BIZ_TITLE=\r\n")
+        self.assertIn("rename_conflict", self.call("env", clone, "--apply", code=1))
+        self.assertEqual(first + b"BIZ_TITLE=\r\n", path.read_bytes())
+
+    def test_shared_target_and_secret_lifecycle(self):
+        from project_init.environment import sync
+        from project_init.plan import project_plan, startup_plan
+        self.root.mkdir()
+        git(self.root, "init", "-q")
+        (self.root / ".gitignore").write_text(".env*\n.startup/\n.runtime/\n")
+        plan = project_plan(self.root, "Demo", "java-backend", ("agent",))
+        plan["startup"] = startup_plan(plan)
+        data = {}
+        for role in ("backend", "agent"):
+            doc = fixture("startup.example")
+            doc["inputs"].extend(fixture("inputs.example"))
+            data[role] = doc
+        (self.root / "services/backend").mkdir(parents=True)
+        backend = self.root / "services/backend/.env.local"
+        agent = self.root / "services/agent/.env.local"
+        backend.write_text("DATABASE_HOST=infra\nDATABASE_USERNAME=first\nDATABASE_PASSWORD='one#=%'\n")
+        result = sync(self.root, plan, data, True)
+        self.assertNotIn("one#=", repr([r.events for r in result.values()]))
+        a = contract.parse_env(agent.read_text("utf8"))
+        b = contract.parse_env(backend.read_text("utf8"))
+        self.assertEqual(a["DATABASE_PASSWORD"], "one#=%")
+        self.assertEqual(a["DATABASE_HOST"], "infra")
+        self.assertEqual(a["AGENT_BRIDGE_TOKEN"], b["AGENT_BRIDGE_TOKEN"])
+        self.assertNotEqual(b["TOKEN_SECRET"], b["AGENT_BRIDGE_TOKEN"])
+        self.assertNotIn(b["AGENT_BRIDGE_TOKEN"], agent.with_name(".env.test").read_text("utf8"))
+        self.assertNotIn(b["AGENT_BRIDGE_TOKEN"], (agent.parent / ".startup/sync-local.json").read_text())
+        agent.write_text(agent.read_text("utf8").replace("first", "conflicting"), encoding="utf8")
+        before = agent.read_bytes()
+        self.assertTrue(sync(self.root, plan, data, True)["agent"].blocked)
+        self.assertEqual(before, agent.read_bytes())
+        agent.unlink()
+        self.assertTrue(sync(self.root, plan, data, True)["agent"].blocked)
+        self.assertFalse(agent.exists())
+
+    def test_interrupted_write_resumes_preserving_manual_edits(self):
+        folder = self.new()
+        marker = folder / ".startup/pending.json"
+        marker.write_text('[".env.local",".startup/sync-local.json"]')
+        path = folder / ".env.local"
+        path.write_bytes(b"SERVER_PORT=15000\n")
+        self.assertIn("recovered", self.call("env", folder, "--apply"))
+        self.assertFalse(marker.exists())
+        self.assertIn("SERVER_PORT=15000", path.read_text("utf8"))
