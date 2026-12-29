@@ -265,3 +265,126 @@ class Generated(unittest.TestCase):
         self.assertNotIn("DATABASE_", prod + dev)
         self.assertNotIn(".env.", prod)
         self.assertIn("APP_ENV_FILE", (folder / "deploy/compose.backend.file.yaml").read_text("utf8"))
+
+    def dev(self, *args, code=0):
+        proc = subprocess.run([sys.executable, "-B", self.root / "scripts/startup.py", *args, "--json"],
+                              cwd=self.root, env=self.env, capture_output=True)
+        self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_development_entry_and_protocol(self):
+        self.new()
+        result = self.dev("help")
+        self.assertEqual(set(result["commands"]), {"start", "stop", "restart", "status",
+                                                  "logs", "check", "update", "help"})
+        self.assertEqual(self.dev("check", "--services", "no-such-role", code=2)["status"], "failed")
+        self.env["APP_ENV"] = "test"
+        self.dev("start", "local", code=2)
+        self.env["APP_ENV"] = ""
+        self.dev("check", code=2)
+
+    def test_ide_identity_is_verified_and_never_stopped(self):
+        import http.server
+        import threading
+
+        class IDE(http.server.BaseHTTPRequestHandler):
+            project = "my-tool"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("X-App-Service", "python-service")
+                self.send_header("X-App-Env", "local")
+                self.send_header("X-App-Project", self.project)
+                self.end_headers()
+                self.wfile.write(b'{"status":"UP"}')
+
+            def log_message(self, *args):
+                pass
+
+        folder = self.new()
+        for ext in ("sh", "ps1"):
+            (folder / ("service." + ext)).write_text(
+                'if [ "$1" = status ]; then echo "Service is stopped."; else echo bad >> calls; fi\n'
+                if ext == "sh" else
+                'if ($args[0] -eq "status") { "Service is stopped." } else { "bad" >> calls }\n')
+        with http.server.HTTPServer(("127.0.0.1", 0), IDE) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.env["SERVER_PORT"] = str(server.server_port)
+                self.assertEqual(self.dev("start")["services"]["backend"]["source"], "external")
+                self.dev("stop")
+                IDE.project = "other"
+                self.assertEqual(self.dev("start", code=1)["services"]["backend"]["state"], "conflict")
+                self.assertFalse((folder / "calls").exists())
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_update_installs_by_lock_and_reports_independent_failures(self):
+        for ext, body in {
+            "ps1": '''if ($args[0] -eq "install") {
+    "install" >> calls
+    "private-test-value"
+    if ($PWD.Path.EndsWith("algorithm")) { exit 1 }
+    exit 0
+}
+"Service is stopped."
+''',
+            "sh": '''if [ "$1" = install ]; then
+  echo install >> calls
+  echo private-test-value
+  case "$PWD" in */algorithm) exit 1 ;; esac
+else echo "Service is stopped."; fi
+'''}.items():
+            (self.tpl / ("service." + ext)).write_text(body)
+        doc = fixture("startup.example")
+        doc["tools"] = [{"name": "python", "version": "3.13.x"}]
+        (self.tpl / "startup.json").write_text(json.dumps(doc))
+        self.commit_source()
+        folder = self.new("monorepo")
+        self.call("add", "algorithm", "--target", self.root, "--sources", self.sources)
+        self.dev("check", code=1)
+        self.assertFalse((folder / "calls").exists())
+        first = self.dev("update", code=1)
+        self.assertEqual(first["services"]["algorithm"]["state"], "failed")
+        self.assertNotIn("private-test-value", str(first))
+        before = (folder / "calls").read_bytes()
+        self.dev("update", "--services", "backend")
+        self.assertEqual(before, (folder / "calls").read_bytes())
+        (folder / "uv.lock").write_bytes((folder / "uv.lock").read_bytes() + b"# changed\n")
+        self.dev("check", "--services", "backend", code=1)
+        self.dev("update", "--services", "backend")
+        self.assertNotEqual(before, (folder / "calls").read_bytes())
+
+    def test_real_launchers_scoped_help(self):
+        import shutil
+        self.new()
+        shells = []
+        if os.name == "nt":
+            shells.append(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                           self.root / "scripts/dev.ps1", "help", "-services", "backend", "-json"])
+        bash = os.getenv("TEST_BASH") if os.name == "nt" else shutil.which("bash")
+        if bash:
+            shells.append([bash, self.root / "scripts/dev.sh", "help", "--services", "backend", "--json"])
+        for argv in shells:
+            with self.subTest(shell=argv[0]):
+                result = subprocess.run(argv, env=self.env, capture_output=True, cwd=self.base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["services"], ["backend"])
+
+    def test_external_selection_and_test_environment_never_written(self):
+        folder = self.new()
+        test = folder / ".env.test"
+        test.unlink()
+        self.env["APP_ENV"] = "test"
+        self.env["APP_ENV_FILE"] = str(self.base / "missing")
+        self.dev("check", code=1)
+        self.assertFalse(test.exists())
+        external = self.base / "outside"
+        external.write_text("SERVER_HOST=192.0.2.1\nSERVER_PORT=15222\n")
+        self.env["APP_ENV_FILE"] = str(external)
+        result = self.dev("check", code=1)
+        self.assertFalse(result["services"]["backend"]["missing"])
+        self.assertFalse(test.exists())
+        self.assertEqual(external.read_text(), "SERVER_HOST=192.0.2.1\nSERVER_PORT=15222\n")

@@ -24,7 +24,7 @@ test_environment.Generated.test_add_and_upgrade_preserve_local_and_business_inpu
 
 ## 06
 
-待验。
+Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_environment_compose、test_startup_contract 16 项，另通过 PowerShell 和 Git Bash 入口、test 独立文件两项。回环 HTTP 替身核验 IDE 匹配、冲突及禁止停止，脚本替身验证按锁更新、重复和独立失败。端到端真实启动、PID 复用、Linux 原生和首登待验。
 
 ## 07
 

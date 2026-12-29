@@ -74,25 +74,11 @@ def require(root, entries, errors):
 
 
 def inspect_scripts(root, manifest, errors):
-    if "startup" in manifest:
-        require(root, ["scripts/startup.py", "scripts/startup_contract.py", "scripts/startup.schema.json",
-                       "scripts/setup.sh", "scripts/setup.ps1", "scripts/start.sh", "scripts/start.ps1"], errors)
-    for extension in ("sh", "ps1"):
-        require(root, [f"scripts/{cmd}.{extension}" for cmd in ("check", "install")], errors)
-        path = root / "scripts" / f"dev.{extension}"
-        if not path.is_file():
-            continue
-        # Check the generated component list without invoking scripts or inspecting private settings.
-        body = read_text(path)
-        prefix = "register '" if extension == "sh" else "[pscustomobject]@{Role="
-        expected = (",\n" if extension == "ps1" else "\n").join(component_lines(manifest, extension))
-        if "sync-agent-lock.cjs" in body:
-            errors.append(f"scripts/{path.name} 不应在安装时刷新聊天依赖锁")
-        if bridge_script(manifest, extension) not in body:
-            errors.append(f"scripts/{path.name} 正式助手身份、应用地址或 Cookie 绑定不匹配")
-        if expected not in body or body.count(prefix) != len(manifest["components"]):
-            errors.append(f"scripts/{path.name} 的组件、顺序、端口或健康路径与项目清单不一致")
-
+    require(root, ["scripts/startup.py", "scripts/startup_contract.py", "scripts/startup.schema.json",
+                   "scripts/environment.py", "scripts/dev.sh", "scripts/dev.ps1"], errors)
+    for name in ("dev.ps1", "dev.sh"):
+        if "startup.py" not in read_text(root / "scripts" / name):
+            errors.append(f"scripts/{name} 缺少项目入口")
 
 
 def _check_app_identity(dst: Path, role: str, part: dict, m: dict, report: Report) -> None:

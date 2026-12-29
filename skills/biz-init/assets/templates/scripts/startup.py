@@ -6,21 +6,20 @@ if sys.version_info[:2] != (3, 13):
     raise SystemExit(2)
 
 import argparse
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 import getpass
-import ipaddress
 import json
-import secrets
-import tempfile
-from urllib.parse import quote
-import warnings
 import os
 from pathlib import Path
-from urllib.parse import urlsplit
 import re
 import shutil
 import subprocess
+import time
+import warnings
 
-from startup_contract import MODEL, SOURCE_ORDER, load
+from startup_contract import DB_KEYS, environment, load, unique, valid_value
+from environment import commit, Local, checked, guard, link, read, sync, applicable, replace, encode
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAN = {}  # @PLAN@
@@ -33,34 +32,6 @@ TOOLS = {"OS", "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDI
 
 class ProtocolError(ValueError):
     pass
-
-
-def safe(path):
-    for item in [*path.relative_to(ROOT).parents, path.relative_to(ROOT)]:
-        node = ROOT / item
-        if node.is_symlink() or node.is_junction():
-            raise ValueError("unsafe link in project")
-    return path
-
-
-def settings(path):
-    if not safe(path).exists():
-        return {}
-    result = {}
-    for row in path.read_text("utf-8-sig").splitlines():
-        row = row.strip()
-        if not row or row.startswith("#"):
-            continue
-        key, sep, value = row.removeprefix("export ").partition("=")
-        key, value = key.strip(), value.strip()
-        if not sep or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or key in result:
-            raise ValueError(f"{path.name} invalid or duplicate assignment")
-        if value.startswith(("'", '"')):
-            if len(value) < 2 or value[-1] != value[0]:
-                raise ValueError(f"{path.name} invalid quoting")
-            value = value[1:-1]
-        result[key] = value
-    return result
 
 
 def tools_env():
@@ -113,534 +84,443 @@ def has_tool(tool):
     return not probe.returncode and matches(output, tool["version"])
 
 
-def invalid(item, value):
-    if value is None:
-        return "missing"
-    if (not value.strip() or value in item.get("placeholders", []) or
-            re.search(r"REPLACE_WITH_|replace-me|^<.*>$|^\$\{", value, re.I)):
-        return "placeholder"
-    if "\0" in value or "\n" in value or "\r" in value:
-        return "invalid"
-    if item.get("choices") and value not in item["choices"]:
-        return "invalid"
-    if item["kind"] == "port" and not (value.isascii() and value.isdigit() and 0 < int(value) < 65536):
-        return "invalid"
-    if item["kind"] == "integer" and not re.fullmatch(r"-?[0-9]+", value):
-        return "invalid"
-    if item["kind"] == "boolean" and value.lower() not in ("true", "false"):
-        return "invalid"
-    return ""
+COMMANDS = ("start", "stop", "restart", "status", "logs", "check", "update", "help")
 
 
-def prompt(label, hidden=False, *, default=None):
-    if not sys.stdin.isatty() or not sys.stderr.isatty():
-        raise ValueError("noninteractive: set the indicated process variable or service private file")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        if default is not None:
-            label += f" [{default}]"
-        value = getpass.getpass(label + ": ") if hidden else input(label + ": ")
-        if value == "" and default is not None:
-            return default
-    if not value.strip() or any(c in value for c in "\r\n\0"):
-        raise ValueError("invalid input")
-    return value
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ProtocolError("invalid arguments")
 
 
-def connection(key, defaults=(None, None, None)):
-    host = prompt("PostgreSQL host", default=defaults[0])
-    if ":" in host:
-        host = "[" + str(ipaddress.IPv6Address(host.strip("[]"))) + "]"
-    elif not re.fullmatch(r"[A-Za-z0-9._-]+", host):
-        raise ValueError("invalid database host")
-    port = prompt("PostgreSQL port", default=defaults[1])
-    if invalid({"kind": "port"}, port):
-        raise ValueError("invalid database port")
-    database = quote(prompt("database", default=defaults[2]), safe="")
-    target = f"{host}:{port}/{database}"
-    if key == "DATABASE_URL":
-        return "jdbc:postgresql://" + target
-    user = quote(prompt("database user"), safe="")
-    password = quote(prompt("database password", hidden=True), safe="")
-    driver = "asyncpg" if key == "POSTGRESQL_DATABASE_URL" else "psycopg"
-    return f"postgresql+{driver}://{user}:{password}@{target}"
-
-
-def write_private(path, original, additions):
-    safe(path)
-    if (path.read_bytes() if path.exists() else None) != original:
-        raise ValueError(f"{path.name} changed, retry setup")
-    if (ROOT / ".git").exists():
-        ignored = subprocess.run(["git", "check-ignore", "-q", "--", path.relative_to(ROOT)],
-                                 cwd=ROOT, env=tools_env(), capture_output=True)
-        if ignored.returncode:
-            raise ValueError(f"{path.name} must be ignored and untracked")
-    body = original or b""
-    newline = b"\r\n" if b"\r\n" in body else b"\n"
-    if body and not body.endswith(b"\n"):
-        body += newline
-    for key, value in additions.items():
-        if value.strip() != value or value.startswith(("'", '"')) or any(c in value for c in "\n\r\0"):
-            raise ValueError(f"{key} use process injection for this value")
-        body += f"{key}={value}".encode("utf8") + newline
-    handle, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
-    stage = Path(name)
+def parse():
+    parser = Parser(add_help=False, allow_abbrev=False)
+    parser.add_argument("action", choices=COMMANDS, nargs="?", default="help")
+    parser.add_argument("environment", nargs="?")
+    parser.add_argument("--services")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
     try:
-        with os.fdopen(handle, "wb") as stream:
-            if WINDOWS:
-                acl = "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
-                sid = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", acl], env=tools_env()).strip()
-                subprocess.run(["icacls.exe", name, "/inheritance:r", "/grant:r", "*" + sid.decode() + ":F"],
-                               check=True, capture_output=True, env=tools_env())
-            stream.write(body)
-        if original is None:
-            os.link(stage, path)
-        elif safe(path).read_bytes() == original:
-            stage.replace(path)
-        else:
-            raise ValueError(f"{path.name} changed, retry setup")
-    finally:
-        stage.unlink(missing_ok=True)
-
-
-def reachable(key, value):
-    if key not in {"DATABASE_URL", "DATABASE__URL", "POSTGRESQL_DATABASE_URL", "REDIS_HOST",
-                   "OPENAI_BASE_URL", "AGENT_BRIDGE_BASE_URL", "API_PROXY_TARGET"}:
-        return True
-    try:
-        url = urlsplit("//" + value if key == "REDIS_HOST" else value.removeprefix("jdbc:"))
-        host = (url.hostname or "").lower().rstrip(".")
-        if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
-            return False
-        if key == "API_PROXY_TARGET" and (url.scheme not in ("http", "https") or url.username is not None):
-            return False
-        if key == "AGENT_BRIDGE_BASE_URL" and (url.scheme != "https" or url.username is not None
-                                              or url.path not in ("", "/") or url.query or url.fragment):
-            return False
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            return True
-        address = getattr(address, "ipv4_mapped", None) or address
-        return not (address.is_loopback or address.is_unspecified)
+        args.env = environment(args.environment, os.environ.get("APP_ENV"))
     except ValueError:
-        return False
-
-
-class Service:
-    def __init__(self, role, args, schema):
-        self.role, self.args = role, args
-        self.part = PLAN["components"][role]
-        self.folder = safe(ROOT / self.part["dir"])
-        self.template = self.part["template"]
-        try:
-            self.data = load(self.folder, self.template, schema)
-        except ValueError as error:
-            raise ProtocolError(f"{role}/startup.json invalid declaration") from error
-        self.env = args.environment
-        self.values, self.origins = {}, {}
-        self.active = {}
-        self.fixed = {}
-        if self.data["database"]:
-            self.fixed["PROJECT_ID"] = PLAN["project"]["id"]
-            self.fixed["APP__ENV" if self.template == "python-backend" else "APP_ENV"] = self.env
-        self.layers = {}
-        self.paired = {}
-        app = PLAN["wiring"].get("application", {})
-        if role == app.get("session_owner"):
-            self.fixed["AUTH_LOGIN_MODE"] = app.get("login_mode", "local")
-            if app.get("login_mode") == "xinjing":
-                self.fixed["XJ_ENTRY_ENABLED"] = "true"
-        if role == "agent" and app.get("session_owner") == "agent":
-            port = PLAN["components"]["frontend"]["ports"]["http"]
-            suffix = "" if port == 80 else f":{port}"
-            self.fixed.update(AGENT_AUTH_MODE="required", AGENT_LIGHT_ENABLED="true", AGENT_BRIDGE_ENABLED="false",
-                              AGENT_API_PREFIX="/api/agent", AUTH__COOKIE_PATH=PLAN["project"]["public_path"] + "api",
-                              AUTH__WEB_ORIGINS=f"http://127.0.0.1{suffix},http://localhost{suffix}")
-        bridge = PLAN["wiring"].get("agent_bridge")
-        if role == "agent":
-            self.fixed.update(AGENT_ID=PLAN["project"]["id"] + "-agent", SERVER_PORT=str(self.part["ports"]["http"]))
-            if not bridge and app.get("session_owner") != "agent":
-                self.fixed.update(AGENT_AUTH_MODE="development" if self.env == "local" else "required",
-                                  AGENT_API_PREFIX="/api", AGENT_LIGHT_ENABLED="false", AGENT_BRIDGE_ENABLED="false")
-            if bridge:
-                port = PLAN["components"]["backend"]["ports"]["http"]
-                self.fixed.update(AGENT_AUTH_MODE="required", AGENT_BRIDGE_ENABLED="true",
-                                  AGENT_API_PREFIX="/api", AGENT_LIGHT_ENABLED="false",
-                                  AGENT_BRIDGE_BASE_URL=f"http://127.0.0.1:{port}",
-                                  AGENT_BRIDGE_COOKIE_NAME=f"app_session_{PLAN['project']['id']}-backend_{self.env}")
-        if role == "backend" and bridge:
-            self.fixed.update(AGENT_BRIDGE_APP_ID=PLAN["project"]["id"] + "-agent", AGENT_BRIDGE_ENABLED="true")
-        if args.target == "compose":
-            self.fixed.pop("AGENT_BRIDGE_BASE_URL", None)
-            self.fixed.pop("SERVER_PORT", None)
-            if role == "frontend" and app.get("session_owner") in ("agent", "backend"):
-                owner = app["session_owner"]
-                internal = PLAN["components"][owner]["container_port"]
-                self.fixed["API_PROXY_TARGET"] = f"http://{owner}:{internal}"
-        self.private = self.folder / (f".env.{self.env}" if role == "agent" else f".env.{self.env}.local")
-
-        self.native_private = self.private
-        if args.target == "compose":
-            self.private = self.folder / f".env.{self.env}.compose.local"
-
-    def conditions(self):
-        app = PLAN["wiring"].get("application", {})
-        storage = "postgresql" if self.data["database"] else "none"
-        if self.role == "agent" and app.get("session_owner") != "agent" and not any(
-                self.values.get(key) for key in ("POSTGRESQL_DATABASE_URL", "DATABASE_TARGET_FILE")):
-            storage = "sqlite"
-        if self.values.get("DATABASE__URL", "").startswith("oracle"):
-            storage = "oracle"
-        return dict(environment=self.env, target=self.args.target, role=self.role,
-                    session_owner=app.get("session_owner", "none"), login_mode=app.get("login_mode", "local"),
-                    light=str(app.get("session_owner") == "agent").lower(),
-                    bridge=str(bool(PLAN["wiring"].get("agent_bridge"))).lower(),
-                    cache=self.values.get("CACHE_TYPE", "database"), first_visit=self.values.get("XJ_FIRST_VISIT", "pending"),
-                    storage=storage,
-                    migration_mode=self.values.get("DATABASE_MIGRATION_MODE", "validate"), action=self.args.action)
-
-    def resolve(self):
-        self.active.clear()
-        self.values.clear()
-        self.origins.clear()
-        self.original = safe(self.private).read_bytes() if self.private.exists() else None
-        self.layers = {"process": os.environ, "environment_private": settings(self.native_private)}
-        if self.args.target == "compose":
-            prefix = self.role.upper() + "_CONTAINER_"
-            self.layers.update(container_process={k[len(prefix):]: v for k, v in os.environ.items()
-                                                  if k.startswith(prefix)}, container_private=settings(self.private))
-            if self.role == "frontend" and set(self.layers["container_private"]) - {"API_PROXY_TARGET"}:
-                raise ValueError("frontend container file must only contain API_PROXY_TARGET")
-            if {"FIRST_ADMIN_FILE", "DATABASE_MIGRATION_CREDENTIAL_FILE"} & self.layers["container_private"].keys():
-                raise ValueError(f"{self.role} forbidden credential in runtime file")
-        if self.role != "agent":
-            self.layers.update(private=settings(self.folder / ".env.private"),
-                               public=settings(self.folder / f".env.{self.env}"))
-        for item in self.data["inputs"]:
-            if item["scope"] not in ("runtime", "public"):
-                continue
-            key = item["key"]
-            for source in item["sources"].get(self.args.target, []):
-                layer = self.layers.get(source, {})
-                if key in layer:
-                    if (self.args.target == "compose" and source in ("environment_private", "private", "public")
-                            and not reachable(key, layer[key])):
-                        break
-                    self.values[key], self.origins[key] = layer[key], source
-                    break
-        if self.template == "java-backend" and self.env == "local":
-            self.values.setdefault("CACHE_TYPE", "database")
-        for key, expected in self.fixed.items():
-            if self.origins.get(key) in ("process", "environment_private", "private") and self.values[key] != expected:
-                raise ValueError(f"{self.role} {key} conflict ({self.origins[key]})")
-        if self.fixed.get("XJ_ENTRY_ENABLED") == "true":
-            visit = "XJ_FIRST_VISIT"
-            if not any(item["key"] == visit for item in self.data["inputs"]):
-                for source in SOURCE_ORDER[self.args.target]:
-                    if visit in self.layers.get(source, {}):
-                        self.values[visit], self.origins[visit] = self.layers[source][visit], source
-                        break
-            self.values.setdefault(visit, "pending")
-            if self.values[visit] not in ("pending", "prelinked", "base_role"):
-                raise ValueError(f"{self.role} XJ_FIRST_VISIT invalid")
-            if self.args.target == "native":
-                if "XJ_LOCAL_MEMBER_IDS" in os.environ:
-                    self.fixed["XJ_LOCAL_MEMBER_IDS"] = os.environ["XJ_LOCAL_MEMBER_IDS"]
-                if visit not in self.origins or self.origins[visit] != "public":
-                    self.fixed[visit] = self.values[visit]
-        self.values.update(self.fixed)
-        conditions = self.conditions()
-        if self.role == "agent" and conditions["storage"] == "postgresql":
-            self.values.setdefault("DATABASE_TARGET_FILE", f".startup/{self.env}.json")
-        for item in self.data["inputs"]:
-            if (item["scope"] in ("runtime", "public") and self.args.target in item["sources"]
-                    and all(conditions[k] in v for k, v in item["when"].items())):
-                self.active[item["key"]] = item
-
-    def confirm_java_suggestions(self):
-        # Only show simple public suggestions. Never echo or carry forward JDBC credentials or options.
-        for key in ("DATABASE_URL", "DATABASE_USERNAME"):
-            if self.origins.get(key) != "public" or key in self.additions or key not in self.active:
-                continue
-            original = self.values[key]
-            if key == "DATABASE_URL":
-                match = re.fullmatch(r"jdbc:postgresql://([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):"
-                                     r"([0-9]{1,5})/([a-zA-Z0-9_-]+)", original)
-                value = connection(key, match.groups()) if match else connection(key)
-            else:
-                user = original if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", original) else None
-                value = prompt("database user", default=user)
-            if value != original:
-                if "environment_private" not in self.active[key]["sources"]["native"] or invalid(self.active[key], value):
-                    raise ValueError(f"{key} invalid or not writable")
-                self.additions[key] = value
-
-    def collect(self):
-        self.additions = self.paired.copy()
-        ok = True
-        if self.role == "agent" and "DATABASE_TARGET_FILE" in self.active and "DATABASE_TARGET_FILE" not in self.origins:
-            if self.conditions()["light"] == "true" or self.origins.get("POSTGRESQL_DATABASE_URL") != "process":
-                self.additions["DATABASE_TARGET_FILE"] = self.values["DATABASE_TARGET_FILE"]
-        if self.args.target == "compose":
-            if self.fixed.get("XJ_ENTRY_ENABLED") == "true" and "XJ_FIRST_VISIT" not in self.layers["container_private"]:
-                self.additions["XJ_FIRST_VISIT"] = self.values["XJ_FIRST_VISIT"]
-            for key, item in self.active.items():
-                origin = self.origins.get(key)
-                if origin in ("container_private", "container_process") and not reachable(key, self.values[key]):
-                    print(f"[FAIL] {self.role} {key} container_address ({origin}); correct the source")
-                    ok = False
-                    continue
-                if key in self.fixed or key in self.layers["container_private"]:
-                    continue
-                if origin in ("environment_private", "private") or (origin == "container_process" and key == "API_PROXY_TARGET"):
-                    if not invalid(item, self.values[key]):
-                        self.additions[key] = self.values[key]
-        for key, item in self.active.items():
-            if item["required"] != "blocking" or key in MODEL or key == "DATABASE_TARGET_FILE":
-                continue
-            reason = invalid(item, self.values.get(key))
-            if key in self.paired or not reason:
-                continue
-            if self.origins.get(key) in ("process", "environment_private", "private", "container_private", "container_process"):
-                print(f"[FAIL] {self.role} {key} {reason} ({self.origins[key]}); correct the source")
-                ok = False
-                continue
-            writable = "container_private" if self.args.target == "compose" else "environment_private"
-            if writable not in item["sources"][self.args.target]:
-                print(f"[FAIL] {self.role} {key} {reason} {item['remedy']}")
-                ok = False
-                continue
-            if key == "AGENT_BRIDGE_TOKEN" and PLAN["wiring"].get("agent_bridge"):
-                print("[FAIL] configure AGENT_BRIDGE_TOKEN once with setup for backend,agent")
-                ok = False
-                continue
-            if item.get("generate") == "token":
-                value = secrets.token_urlsafe(48)
-            elif not sys.stdin.isatty() or not sys.stderr.isatty():
-                print(f"[FAIL] {self.role} {key} {reason}; use process or {self.private.name}")
-                ok = False
-                continue
-            elif key in ("DATABASE__URL", "POSTGRESQL_DATABASE_URL", "DATABASE_URL"):
-                value = connection(key)
-            else:
-                if self.template == "java-backend" and key == "DATABASE_PASSWORD" and self.args.target == "native":
-                    self.confirm_java_suggestions()
-                value = prompt(f"{self.role} {key} ({item['purpose']})", item["sensitive"] or item["kind"] == "secret")
-            if invalid(item, value) or (self.args.target == "compose" and not reachable(key, value)):
-                raise ValueError(f"{key} invalid")
-            self.additions[key] = value
-        mode = "DATABASE_MIGRATION_MODE"
-        if (ok and self.env == "test" and self.args.target == "native" and self.conditions()["storage"] == "postgresql"
-                and mode in self.active and mode not in self.values
-                and "environment_private" in self.active[mode]["sources"]["native"]
-                and sys.stdin.isatty() and sys.stderr.isatty()):
-            answer = input(f"{self.role}: independent test database? Enable auto migration after target "
-                           "verification during prepare [y/N] ")
-            if answer.strip().lower() in ("y", "yes"):
-                self.additions[mode] = "auto"
-        return ok
-
-    def invoke(self, action):
-        suffix = "ps1" if WINDOWS else "sh"
-        entry = next((name for name in ("service", "dev")
-                      if safe(self.folder / f"{name}.{suffix}").is_file()), None)
-        script = (f"{entry}.{suffix}" if entry else
-                  f"windows/{action}.ps1" if WINDOWS else f"{action}.sh")
-        path = safe(self.folder / script)
-        if not path.is_file():
-            print(f"[FAIL] {self.role} restore {script}")
-            return False
-        args = [action] if entry else []
-        if action == "install":
-            if self.template == "python-service":
-                args.extend(["-Mode", "http"] if WINDOWS and not entry else ["http"])
-        else:
-            args.extend(["-Environment", self.env] if WINDOWS and not entry else [self.env])
-        command = (["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
-                   if WINDOWS else ["bash"])
-        env = tools_env()
-        if action != "install":
-            env.update({key: value for key, value in self.values.items() if key in self.active})
-            env.update(self.fixed)
-        if action == "prepare" and (not entry or action not in self.data["actions"]):
-            raise ProtocolError(f"{self.role} prepare entry missing")
-        # A cold Agent check validates the full locked dependency graph and imports the application.
-        timeout = 180 if self.role == "agent" else 30
-        result = subprocess.run([*command, str(path), *args], cwd=self.folder, env=env,
-                                capture_output=action == "check", timeout=timeout if action == "check" else None)
-        return result.returncode == 0
-
-    def installed(self):
-        if self.template == "python-service":
-            venv = self.folder / (os.environ.get("SERVICE_VENV") or (".venv-windows" if WINDOWS else ".venv"))
-            marker = venv / ".service-mode"
-            return ((venv / ("Scripts/python.exe" if WINDOWS else "bin/python")).is_file()
-                    and marker.is_file() and marker.read_text("utf-8-sig").strip() == "http")
-        if "check" in self.data["actions"]:
-            return self.invoke("check")
-        if self.role == "frontend":
-            receipt = "node_modules/.windows-dependencies.json" if WINDOWS else "node_modules/.linux-dependencies"
-        elif self.template.startswith("java"):
-            receipt = ".runtime/maven-inputs" if self.template == "java-backend" else "target/classes"
-        else:
-            receipt = ".venv-windows/Scripts/python.exe" if WINDOWS else ".venv/bin/python"
-        return (self.folder / receipt).exists()
-
-    def check(self):
-        ok = True
-        system = "windows" if WINDOWS else "linux"
-        for tool in ([] if self.args.target == "compose" else self.data["tools"]):
-            if system in tool.get("platforms", [system]) and not has_tool(tool):
-                print(f"[FAIL] {self.role} tool_version {tool['name']} {tool['version']}")
-                ok = False
-        for key, item in self.active.items():
-            reason = invalid(item, self.values.get(key))
-            if not reason and self.args.target == "compose" and not reachable(key, self.values[key]):
-                print(f"[FAIL] {self.role} {key} container_address; use a reachable host and trusted HTTPS "
-                      "for the bridge or use native development.")
-                ok = False
-                continue
-            if key == "XJ_PUBLIC_KEY_FILE" and not reason and self.args.target == "native":
-                path = self.folder / self.values[key]
-                if not path.is_file() or not os.access(path, os.R_OK):
-                    reason = "unreadable"
-            if key in MODEL and reason:
-                print(f"[deferred] {self.role} {key}: model not configured; sending unavailable.")
-                continue
-            if key == "DATABASE_TARGET_FILE" and reason == "missing":
-                print(f"[unverified] {self.role} confirm target during prepare")
-                continue
-            if key == "AGENT_BRIDGE_BASE_URL" and self.args.target == "compose" and reason:
-                print("[FAIL] trusted container HTTPS origin required, or use native development")
-                ok = False
-                continue
-            if reason and item["required"] != "optional":
-                block = item["required"] == "blocking" and key not in MODEL
-                print(f"[{'FAIL' if block else 'deferred'}] {self.role} {key} {reason} "
-                      f"({self.origins.get(key, self.private.name)}) {item['remedy']}")
-                ok &= not block
-        if self.args.target == "compose":
-            if self.role == "agent":
-                for key in ("DATABASE_TARGET_FILE", "XJ_FIRST_VISIT"):
-                    if key in self.active and key not in self.layers["container_private"]:
-                        print(f"[FAIL] agent {key} run setup --target compose")
-                        ok = False
-            external = self.role == "frontend" and "API_PROXY_TARGET" not in self.fixed
-            if external and "API_PROXY_TARGET" not in self.layers["container_private"]:
-                print(f"[FAIL] frontend set API_PROXY_TARGET in {self.private.name} for Compose")
-                ok = False
-            if self.data["database"] and not self.private.exists():
-                print(f"[FAIL] {self.role} create {self.private.name} with setup --target compose")
-                ok = False
-            if not shutil.which("docker"):
-                print("[FAIL] docker compose not installed")
-                return False
-            print("[unverified] container build and connectivity")
-            return ok
-        if not self.installed():
-            print(f"[FAIL] {self.role} not_installed or service check failed; verify install and configuration")
-            ok = False
-        return ok
-
-
-def bridge(services, setup=False):
-    if not PLAN["wiring"].get("agent_bridge"):
-        return
-    key = "AGENT_BRIDGE_TOKEN"
-    pair = [s for s in services if s.role in ("backend", "agent")]
-    if any(key not in s.active for s in pair):
-        raise ProtocolError("missing AGENT_BRIDGE_TOKEN declaration")
-    stored = {}
-    for service in pair:
-        for name in ("container_private", "environment_private", "private"):
-            layer = service.layers.get(name, {})
-            if key in layer:
-                stored[service.role] = layer[key]
-                break
-    if len(set(stored.values())) > 1:
-        raise ValueError("AGENT_BRIDGE_TOKEN conflict: backend and agent private sources")
-    if len(pair) < 2:
-        return
-    effective = {s.values[key] for s in pair if key in s.values}
-    if len(effective) > 1:
-        raise ValueError("AGENT_BRIDGE_TOKEN conflict: backend and agent effective sources")
-    if not setup or any(s.origins.get(key) in ("process", "container_process") for s in pair):
-        return
-    token = next(iter(stored.values())) if stored else secrets.token_urlsafe(48)
-    if not re.fullmatch(r"[!-+\--~]+", token) or invalid(pair[0].active[key], token):
-        raise ValueError("invalid AGENT_BRIDGE_TOKEN in private source")
-    for service in pair:
-        if service.role not in stored:
-            service.paired[key] = token
+        raise ProtocolError("APP_ENV") from None
+    roles = PLAN["components"]
+    names = args.services.split(",") if args.services is not None else list(roles)
+    if len(set(names)) != len(names) or set(names) - roles.keys():
+        raise ProtocolError("invalid selection")
+    args.roles = [role for role in roles if role in names]
+    return args
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("setup", "check", "install", "start"))
-    parser.add_argument("environment", choices=("local", "test"), default="local", nargs="?")
-    parser.add_argument("--services")
-    parser.add_argument("--target", choices=("native", "compose"), default="native")
-    args = parser.parse_args()
-    if args.target == "compose" and (args.environment != "local" or args.action not in ("setup", "check")):
-        raise ProtocolError("compose supports setup/check local; see deploy/README.md")
-    roles = PLAN["components"]
-    wanted = args.services.split(",") if args.services is not None else list(roles)
-    if len(set(wanted)) != len(wanted) or set(wanted) - roles.keys():
-        parser.error("unknown or duplicate service")
-    schema = json.loads(Path(__file__).with_name("startup.schema.json").read_text("utf8"))
-    services = [Service(role, args, schema) for role in roles if role in wanted]
-    if args.action == "setup":
-        for service in services:
-            service.resolve()
-        bridge(services, setup=True)
-        if not all([service.collect() for service in services]):
-            return 1
-        for service in services:
-            if service.additions or (args.target == "compose" and service.data["database"] and service.original is None):
-                write_private(service.private, service.original, service.additions)
-    if args.target == "native" and args.action in ("install", "setup"):
-        for service in services:
-            if not service.invoke("install"):
-                print(f"[FAIL] {service.role} install")
-                return 1
-        if args.action == "install":
-            return 0
-    for service in services:
-        service.resolve()
-    bridge(services)
-    if not all([service.check() for service in services]):
-        return 1
-    if args.target == "compose":
-        print("See deploy/README.md for image preparation and the service prepare commands.")
-        return 0
-    if args.action == "setup":
-        print(f"Next: scripts/dev.ps1 start {args.environment} or bash scripts/dev.sh start {args.environment}")
-    print("[OK] offline check only. Database, administrator, login and conversation unverified.", flush=True)
-    if args.action == "start":
-        for service in services:
-            if service.conditions()["storage"] == "postgresql" and not service.invoke("prepare"):
-                print(f"[FAIL] {service.role} prepare blocked. Resolve the reported issue and retry dev start.")
-                return 1
-        started = []
-        for service in services:
-            if not service.invoke("start"):
-                print(f"[FAIL] start {service.role}. Completed: {', '.join(started)}. Inspect dev status.")
-                return 1
-            started.append(service.role)
-        if "frontend" in started:
-            port = roles["frontend"]["ports"]["http"]
-            print(f"Verify login at http://localhost:{port}{PLAN['project']['public_path']}")
-        print("Verify service readiness, login and conversation separately.")
-    return 0
+    args = parse()
+    if args.action == "help":
+        return 0, dict(commands=COMMANDS, services=args.roles, environment=args.env,
+                       usage="dev start [local|test] --services " + ",".join(args.roles),
+                       recovery="dev check / dev update / dev restart")
+    return run(args)
+
+
+def dispatch():
+    try:
+        code, result = main()
+    except ProtocolError:
+        code, result = 2, {"reason": "参数、APP_ENV 或声明协议无效，请核对 dev help 和模板版本"}
+    except (OSError, ValueError, TypeError, KeyError, EOFError, getpass.GetPassWarning, subprocess.SubprocessError):
+        code, result = 1, {"reason": "检查路径、Git、私有文件和同步记录，修复后重试 dev check"}
+    except KeyboardInterrupt:
+        return 130
+    result.update(protocol=1, status="ok" if code == 0 else "failed")
+    if "--json" in sys.argv:
+        print(json.dumps(result, ensure_ascii=True))
+    else:
+        for key, value in result.items():
+            if key == "services" and isinstance(value, dict):
+                for role, record in value.items():
+                    print(f"[{role}] " + json.dumps(record, ensure_ascii=False))
+            else:
+                print(key, json.dumps(value, ensure_ascii=False))
+    return code
+
+
+
+
+def declarations():
+    manifest = json.loads(read(checked(ROOT, "project-manifest.json")), object_pairs_hook=unique)
+    try:
+        for key in ("wiring", "startup", "project", "components"):
+            for field, item in PLAN[key].items():
+                actual = manifest[key][field]
+                if key == "components":
+                    actual = {k: actual[k] for k in item}
+                if actual != item:
+                    raise ProtocolError("manifest")
+        if set(manifest["components"]) != set(PLAN["components"]):
+            raise ProtocolError("components")
+        schema = json.loads(read(checked(ROOT, "scripts/startup.schema.json")))
+        return {role: load(checked(ROOT, part["dir"]), part["template"], schema)
+                for role, part in PLAN["components"].items()}
+    except (ValueError, TypeError, KeyError):
+        raise ProtocolError("startup.json") from None
+
+
+def resolve(role, data, args):
+    setting = role.upper() + "_APP_ENV_FILE"
+    external = os.environ.get(setting, os.environ.get("APP_ENV_FILE"))
+    if "APP_ENV_FILE" in os.environ and len(args.roles) > 1:
+        raise ProtocolError("use per-service files")
+    folder = checked(ROOT, PLAN["components"][role]["dir"])
+    path = folder / external if external is not None else None
+    if external is not None and not external:
+        raise ProtocolError("APP_ENV_FILE")
+    rec = Local(ROOT, PLAN, role, data, args.env, os.environ, external=path)
+    rec.external = path
+    rec.missing()
+    return rec
+
+
+def invoke(rec, action, interactive=False):
+    folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
+    script = checked(folder, "service.ps1" if WINDOWS else "service.sh")
+    if not script.is_file():
+        return 1, ""
+    command = (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+               if WINDOWS else ["bash"])
+    if interactive and WINDOWS:
+        command.remove("-NonInteractive")
+    command.extend((str(script), action))
+    env = tools_env()
+    if action == "prepare" and not interactive:
+        command.extend((rec.env, "-json" if WINDOWS else "--json"))
+    if action in ("start", "prepare"):
+        if action == "start" or interactive:
+            command.append(rec.env)
+        env.update(APP_ENV=rec.env)
+        env.update({k: rec.process[k] for k in rec.items if k in rec.process})
+        if rec.external is not None:
+            env["APP_ENV_FILE"] = str(rec.external)
+        if action == "prepare" and "FIRST_ADMIN_FILE" in os.environ:
+            env["FIRST_ADMIN_FILE"] = os.environ["FIRST_ADMIN_FILE"]
+    elif action == "install" and rec.data["template"] == "python-service":
+        command.append("http")
+    proc = subprocess.run(command, cwd=folder, env=env, capture_output=not interactive,
+                          stdin=None if interactive else subprocess.DEVNULL,
+                          timeout=30 if action == "status" else None)
+    if action == "prepare" and not interactive and not proc.returncode:
+        result = json.loads(proc.stdout, object_pairs_hook=unique)
+        expected = dict(protocol=1, phase="prepare", service=rec.data["template"], environment=rec.env,
+                        status="ok", missing=[])
+        if not isinstance(result, dict) or any(result.get(k) != v for k, v in expected.items()):
+            raise ProtocolError("prepare")
+    return proc.returncode, (proc.stdout or b"").decode("utf8", "replace")
+
+
+def probe(rec, port):
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.connect()
+    except ConnectionRefusedError:
+        return "stopped"
+    except OSError:
+        return "conflict"
+    try:
+        connection.request("GET", PLAN["health"][rec.role])
+        response = connection.getresponse()
+        identity = {"X-App-Project": PLAN["project"]["id"], "X-App-Env": rec.env,
+                    "X-App-Service": rec.data["template"]}
+        if 200 <= response.status < 300 and all(response.getheader(k) == v for k, v in identity.items()):
+            return "healthy"
+        return "conflict"
+    except (OSError, HTTPException):
+        return "conflict"
+    finally:
+        connection.close()
+
+
+def status(rec):
+    raw = rec.value("SERVER_PORT") or ""
+    if not re.fullmatch("[0-9]{1,5}", raw) or not 0 < int(raw) < 65536:
+        return dict(state="conflict", source="invalid_port")
+    port = int(raw)
+    health = probe(rec, port)
+    code, output = invoke(rec, "status")
+    pid = re.search(r"\bPID\s+([0-9]{1,10})\b", output)
+    managed = code == 0 and pid and re.search(rf"\b{rec.env}\b", output)
+    stopped = code in {0, 3} and re.search(r"\b(stopped|not running)\b", output, re.I)
+    if not stopped and not managed:
+        health = "conflict"
+    if managed and health == "stopped":
+        health = "conflict"
+    source = "managed" if managed else "external" if health == "healthy" else "unknown"
+    path = PLAN["project"]["public_path"] if rec.role == "frontend" else PLAN["health"][rec.role]
+    return dict(state=health, source=source, port=port, pid=int(pid[1]) if managed else None,
+                url=f"http://127.0.0.1:{port}{path}", login="unverified", chat="unverified")
+
+
+
+def receipt(rec):
+    folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
+    files = {
+        "java": ["pom.xml", *sorted(p.relative_to(folder) for p in folder.glob("app-*/pom.xml"))],
+        "python": ["pyproject.toml", "uv.lock"],
+        "react": ["package.json", "package-lock.json"],
+    }
+    family = rec.data["template"].split("-")[0]
+    digest = sha256()
+    digest.update(encode(rec.data["tools"]))
+    for name in files["python" if family == "agent" else family]:
+        content = read(checked(folder, name))
+        if not content:
+            return None
+        digest.update(encode(str(name)))
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def runtime(rec, name):
+    return checked(ROOT, f".runtime/{rec.role}-{rec.env}-{name}.json")
+
+
+def inputs(rec):
+    digest = sha256()
+    digest.update(encode(rec.data))
+    digest.update(encode({k: rec.value(k) for k in rec.items}))
+    digest.update(encode(receipt(rec)))
+    return digest.hexdigest()
+
+
+def install(rec, check):
+    key = receipt(rec)
+    if not key:
+        return "missing_lock"
+    path = runtime(rec, "dependencies")
+    previous = read(path)
+    current = encode(key)
+    if previous == current:
+        return "installed"
+    if check:
+        return "install_required"
+    if "install" not in rec.data["actions"] or invoke(rec, "install")[0] or receipt(rec) != key:
+        return "install_failed"
+    replace(ROOT, path, previous, current)
+    return "installed"
+
+
+def tools(rec):
+    platform = "windows" if WINDOWS else "linux"
+    return [i["name"] + " " + i["version"] for i in rec.data["tools"]
+            if platform in i.get("platforms", [platform]) and not has_tool(i)]
+
+
+def blockers(rec):
+    problems = [e["key"] for e in rec.events if e["status"] == "missing"]
+    if rec.value("PROJECT_ID") != PLAN["project"]["id"]:
+        problems.append("PROJECT_ID")
+    if rec.value("DATABASE_SSL_MODE") in ("verify-ca", "verify-full"):
+        cert = rec.value("DATABASE_SSL_ROOT_CERT")
+        folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
+        if not cert or not (folder / cert).is_file():
+            problems.append("DATABASE_SSL_ROOT_CERT")
+    if rec.value("AUTH_LOGIN_MODE") == "xinjing":
+        path = rec.value("XJ_PUBLIC_KEY_FILE")
+        if not path or not (ROOT / PLAN["components"][rec.role]["dir"] / path).is_file():
+            problems.append("XJ_PUBLIC_KEY_FILE")
+    if rec.value("DATABASE_TYPE") == "sqlite" and (len(PLAN["components"]) > 1 or rec.env != "local"):
+        problems.append("DATABASE_TYPE")
+    return sorted(set(problems))
+
+
+def dependencies(role):
+    if role == "agent" and PLAN["wiring"].get("agent_bridge"):
+        return ["backend"]
+    if role == "frontend":
+        owner = PLAN["wiring"].get("application", {}).get("session_owner")
+        if owner:
+            return [owner]
+    return []
+
+
+def check_or_install(rec, action):
+    problems = blockers(rec)
+    item = dict(state="ok", missing=problems, tools=tools(rec), database="unverified",
+                login="unverified", chat="unverified",
+                model="unconfigured" if any(e["status"] == "deferred" for e in rec.events) else "unverified")
+    if rec.blocked or item["tools"]:
+        item.update(state="failed", dependencies="unverified")
+    else:
+        item["dependencies"] = install(rec, action == "check")
+        if item["dependencies"] != "installed" or problems:
+            item["state"] = "failed"
+    return item
+
+
+
+def collect(records, pending):
+    """Prompt once per shared group. Process values and explicit blanks never get persisted."""
+    changes = []
+    for role in pending:
+        rec = records[role]
+        if rec.blocked or rec.external:
+            continue
+        shared = PLAN["startup"]["shared_database"]
+        values = {k: rec.value(k) for k in rec.items}
+        for key, item in rec.items.items():
+            if (item["required"] != "blocking" or key in rec.process or key in rec.values
+                    or not applicable(item, PLAN, role, rec.env, values)):
+                continue
+            peers = [rec]
+            if key in DB_KEYS and role in shared:
+                peers = [records[r] for r in shared if r in records and not records[r].external]
+            if key == "DATABASE_PASSWORD":
+                for field in ("DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME", "DATABASE_USERNAME",
+                              "DATABASE_SSL_MODE"):
+                    if field in rec.process or field not in rec.items:
+                        continue
+                    default = rec.value(field)
+                    if not default:
+                        continue
+                    proposed = input(f"{role} {field} [{default}] ").strip()
+                    if proposed:
+                        if not valid_value(rec.items[field], proposed):
+                            raise ValueError("invalid database field")
+                        for peer in peers:
+                            peer.put(field, proposed, "configured", "terminal")
+            label = f"{role} {key} ({item['purpose']}) "
+            if item["sensitive"]:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    value = getpass.getpass(label)
+            else:
+                value = input(label)
+            if not valid_value(item, value):
+                raise ValueError("invalid input")
+            for peer in peers:
+                peer.put(key, value, "configured", "terminal")
+    for rec in records.values():
+        if rec.edits:
+            rec.state = dict(rec.previous)
+            changes.append(rec)
+    if changes:
+        commit(ROOT, PLAN, changes)
+
+
+def logs(records):
+    offsets = {}
+    secrets = {r.value(k) for r in records.values() for k, item in r.items.items()
+               if item["sensitive"] and r.value(k)}
+    while True:
+        for role in records:
+            folder = checked(ROOT, Path(PLAN["components"][role]["dir"]) / ".runtime")
+            if WINDOWS:
+                folder = checked(folder, "windows")
+            for path in folder.glob("*.log"):
+                if path.is_symlink() or not path.is_file():
+                    continue
+                with path.open("rb") as stream:
+                    size = path.stat().st_size
+                    pos = offsets.get(path, max(0, size - 32768))
+                    stream.seek(pos if pos <= size else 0)
+                    for line in stream:
+                        text = line.decode("utf8", "replace").rstrip()
+                        if re.search(r"password|bearer |token|secret|api[_-]?key|://[^ /]+@", text, re.I):
+                            text = "[redacted]"
+                        for value in secrets:
+                            text = text.replace(value, "[redacted]")
+                        print(f"[{role}] {text}", flush=True)
+                    offsets[path] = stream.tell()
+        if not offsets:
+            return 1, dict(reason="尚无服务日志")
+        time.sleep(0.5)
+
+
+def run(args):
+    docs = declarations()
+    guard(ROOT, PLAN)
+    action = args.action
+    roles = args.roles
+    if args.env == "production" and action not in ("check", "help"):
+        raise ProtocolError("use the production deployment entry")
+    if action in ("start", "restart"):
+        selected = set(roles)
+        for role in reversed(PLAN["components"]):
+            if role in selected:
+                selected.update(dependencies(role))
+        roles = [k for k in PLAN["components"] if k in selected]
+    if "APP_ENV_FILE" in os.environ and len(roles) > 1:
+        raise ProtocolError("APP_ENV_FILE")
+    records = {k: resolve(k, docs[k], args) for k in roles}
+    changes = []
+    states = {}
+    if action in ("start", "restart", "stop", "status"):
+        states = {k: status(rec) for k, rec in records.items()}
+    if action in ("stop", "restart"):
+        for role in reversed(args.roles):
+            state = states[role]
+            if state["source"] == "managed" and state["state"] == "healthy":
+                state["state"] = "failed" if invoke(records[role], "stop")[0] else "stopped"
+    if action in ("status", "stop"):
+        return int(any(s["state"] in ("failed", "conflict") for s in states.values())), {"services": states}
+    if action == "logs":
+        if args.json:
+            raise ProtocolError("logs is a stream")
+        return logs(records)
+    for role, state in states.items():
+        rec = records[role]
+        if state["source"] == "managed" and state["state"] == "healthy":
+            if read(runtime(rec, "inputs")) != encode(inputs(rec)):
+                state["state"] = "restart_required"
+    pending = [k for k in roles if not states or states[k]["state"] == "stopped"]
+    if pending and action != "check" and args.env == "local":
+        writable = {k: docs[k] for k in roles if records[k].external is None}
+        if writable:
+            planned = sync(ROOT, PLAN, writable, apply=True, process=os.environ)
+            changes.extend(e for r in planned.values() for e in r.events)
+            for role, rec in planned.items():
+                records[role] = resolve(role, docs[role], args)
+                records[role].blocked = rec.blocked
+    link(records, PLAN)
+    if (pending and action != "check" and args.env == "local" and not args.json
+            and sys.stdin.isatty() and sys.stderr.isatty() and not any(r.blocked for r in records.values())):
+        collect(records, pending)
+        records = {k: resolve(k, docs[k], args) for k in roles}
+        link(records, PLAN)
+    for role in pending:
+        rec = records[role]
+        try:
+            if rec.blocked:
+                states[role] = dict(state="conflict", keys=[e["key"] for e in rec.events])
+                continue
+            if action not in ("check", "update") and any(
+                    states[k]["state"] != "healthy" for k in dependencies(role)):
+                states[role] = dict(state="blocked", requires=dependencies(role))
+                continue
+            info = states[role] = check_or_install(rec, action)
+            if action == "update":
+                previous = read(runtime(rec, "inputs"))
+                info["restart_required"] = previous is not None and previous != encode(inputs(rec))
+            if action in ("check", "update") or info["state"] == "failed":
+                continue
+            if "prepare" in rec.data["actions"]:
+                terminal = not args.json and sys.stdin.isatty() and sys.stderr.isatty()
+                if invoke(rec, "prepare", terminal)[0]:
+                    info.update(state="failed", phase="prepare", remedy="核对目标批准、权限、迁移与首次开通")
+                    continue
+            if invoke(rec, "start")[0]:
+                info.update(state="failed", phase="start")
+                continue
+            state = status(rec)
+            if state["state"] != "healthy":
+                info.update(state="failed", phase="probe")
+                continue
+            path = runtime(rec, "inputs")
+            replace(ROOT, path, read(path), encode(inputs(rec)))
+            states[role] = {**info, **state}
+        except ProtocolError:
+            raise
+        except (OSError, ValueError, subprocess.SubprocessError):
+            states[role] = dict(state="failed", remedy="核对工具、依赖与服务状态")
+    failed = any(s["state"] not in ("ok", "healthy") for s in states.values())
+    return int(failed), dict(services=states, changes=changes, environment=args.env)
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except ProtocolError as error:
-        print(error, file=sys.stderr)
-        raise SystemExit(2)
-    except (OSError, ValueError, subprocess.SubprocessError, EOFError, getpass.GetPassWarning) as error:
-        print(error if type(error) is ValueError else "Invalid configuration or command failed", file=sys.stderr)
-        raise SystemExit(1)
+    sys.exit(dispatch())
