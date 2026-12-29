@@ -64,6 +64,8 @@ class TemplateDiffTests(unittest.TestCase):
             "frontend-module/renderers/index.ts": "export const r = 1;\n",
             "frontend-module/style.css": ".chat { color: black; }\n",
         }
+        from test_startup_scripts import declaration
+        self.v1_files["backend/startup.json"] = json.dumps(declaration("agent", []))
         _write_files(self.upstream, self.v1_files)
         self.base_sha = _commit(self.upstream, "v1")
 
@@ -113,7 +115,7 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(code, 0 if ok else 1, out.getvalue())
         return out.getvalue()
 
-    def _make_project(self, layout="monorepo", base="python-react", port=15099, commit=True, *, services_dir="services"):
+    def _make_project(self, layout="monorepo", base="python-react", port=15099, commit=True, *, services_dir="services", modern=False):
         target = self.work / f"proj-{layout}-{base}-{services_dir or 'legacy'}"
         caps = ["agent"]
         plan = project_plan(target, "测试项目", base, caps, project_id="demo", layout=layout,
@@ -146,6 +148,12 @@ class TemplateDiffTests(unittest.TestCase):
         write_text(agent_dir / "docs/business-agent.md", "# my business agent\n")
         write_text(agent_dir / ".env.local", "OPENAI_API_KEY=secret-value\n")
         write_text(agent_dir / "my_extra_file.py", "# project owned\n")
+        if modern:
+            from project_init.plan import startup_plan
+            from project_init import startup
+            plan["startup"] = startup_plan(plan)
+            startup.apply_identity(agent_dir, plan, "agent", read_json(agent_dir / "startup.json"), write=True)
+            startup.protect_build_context(agent_dir)
         write_json(target / MANIFEST, plan)
         return target, agent_dir
 
@@ -195,7 +203,7 @@ class TemplateDiffTests(unittest.TestCase):
         merge_map = {item["path"]: item for item in data["merge_files"]}
         self.assertIn("services/agent/pyproject.toml", merge_map)
         self.assertIn("services/agent/.env.example", merge_map)
-        self.assertFalse(merge_map["services/agent/.env.example"]["project_modified"])
+        self.assertTrue(merge_map["services/agent/.env.example"]["project_modified"])
         self.assertIn("services/frontend/src/modules/agent/style.css", merge_map)
 
         # Non-blocking warnings for entry scripts, migrations, and frontend wiring.
@@ -207,7 +215,7 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertIn("AgentSlot.tsx", joined_warnings)
 
     def test_sync_dry_run_apply_and_drift_protection(self):
-        target, agent_dir = self._make_project(layout="flat", base="none", port=15002)
+        target, agent_dir = self._make_project(layout="flat", base="none", port=15002, modern=True)
         manifest_before = (target / MANIFEST).read_bytes()
         biz_before = (agent_dir / "app/business/agent.py").read_bytes()
         env_before = (agent_dir / ".env.example").read_bytes()
@@ -250,7 +258,7 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(data["source"]["base_commit"], self.base_sha)
 
     def test_git_source_mode_with_local_file_mirror_and_no_leak(self):
-        target, _ = self._make_project(layout="flat", base="none", port=15002)
+        target, _ = self._make_project(layout="flat", base="none", port=15002, modern=True)
         git_sources = self.work / "git-sources.json"
         write_json(git_sources, {
             "agent": {"url": self.upstream.as_uri(), "ref": "main"},
@@ -328,7 +336,7 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertIn("1 处上游未改、4 处与上游重叠", joined_warnings)
 
     def test_diff_same_commit_harvest_check(self):
-        target, agent_dir = self._make_project(layout="flat", base="none", port=15002)
+        target, agent_dir = self._make_project(layout="flat", base="none", port=15002, modern=True)
         write_text(agent_dir / "app/framework/same.py", "local same\n")
         (agent_dir / "app/framework/obsolete.py").unlink()
         write_text(agent_dir / "app/business/agent.py", "local business\n")
@@ -347,8 +355,8 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(override_map["app/framework/obsolete.py"]["reason"], "deleted_in_project_only")
         self.assertEqual(override_map["app/framework/obsolete.py"]["adopt_action"], "add")
 
-    def test_sync_adopt_template_resets_framework_and_protects_boundaries(self):
-        target, agent_dir = self._make_project(layout="monorepo", base="python-react", port=15099)
+    def test_sync_adopt_template_rejects_framework_overrides_and_protects_boundaries(self):
+        target, agent_dir = self._make_project(layout="monorepo", base="python-react", port=15099, modern=True)
         write_text(agent_dir / "app/framework/same.py", "local same\n")
         write_text(agent_dir / "app/framework/conflict.py", "local conflict\n")
         write_text(agent_dir / "app/framework/mod_del.py", "local mod_del\n")
@@ -373,38 +381,16 @@ class TemplateDiffTests(unittest.TestCase):
             "services/agent/app/framework/same.py",
         ]
 
-        dry = json.loads(self._cli(
-            "template-sync", "agent", "--target", target, "--to", self.target_sha,
-            "--sources", self.sources_file, "--adopt-template", "--dry-run",
-        ))
-        self.assertTrue(dry["dry_run"])
-        self.assertTrue(dry["adopt_template"])
-        self.assertEqual(dry["adopted_overrides"], expected_overrides)
-        self.assertEqual(dry["remaining"]["conflicts"], [])
-        self.assertEqual(dry["remaining"]["framework_overrides"], [])
+        report = json.loads(self._cli("template-diff", "agent", "--target", target, "--ref", self.target_sha,
+                                      "--sources", self.sources_file))
+        self.assertTrue(set(expected_overrides).issubset({i["path"] for i in report["framework_overrides"]}))
+        for extra in ([], ["--dry-run"]):
+            self.assertIn("不能强制覆盖", self._cli("template-sync", "agent", "--target", target,
+                          "--to", self.target_sha, "--sources", self.sources_file, "--adopt-template", *extra, ok=False))
         self.assertEqual(read_text(agent_dir / "app/framework/same.py"), "local same\n")
-
-        applied = json.loads(self._cli(
-            "template-sync", "agent", "--target", target, "--to", self.target_sha,
-            "--sources", self.sources_file, "--adopt-template",
-        ))
-        self.assertFalse(applied["dry_run"])
-        self.assertTrue(applied["adopt_template"])
-        self.assertEqual(applied["adopted_overrides"], expected_overrides)
-        self.assertEqual(applied["remaining"]["conflicts"], [])
-        self.assertEqual(applied["remaining"]["framework_overrides"], [])
-
-        # All 5 framework overrides aligned to target v2.
-        self.assertEqual(read_text(agent_dir / "app/framework/same.py"), "same\n")
-        self.assertEqual(read_text(agent_dir / "app/framework/conflict.py"), "v2 conflict\n")
-        self.assertFalse((agent_dir / "app/framework/mod_del.py").exists())
-        self.assertEqual(read_text(agent_dir / "app/framework/proj_del.py"), "v2 proj_del\n")
-        self.assertEqual(read_text(agent_dir / "app/framework/existing_new.py"), "v2 existing_new\n")
-        self.assertEqual(read_text(agent_dir / "app/framework/core.py"), "v2 core\n")
-        self.assertEqual(read_text(agent_dir / "app/framework/new_feature.py"), "v2 new\n")
-        self.assertFalse((agent_dir / "app/framework/obsolete.py").exists())
-        self.assertTrue((agent_dir / "service.sh").is_file())
-        self.assertFalse((agent_dir / "start.sh").exists())
+        self.assertEqual(read_text(agent_dir / "app/framework/conflict.py"), "local conflict\n")
+        self.assertFalse((agent_dir / "app/framework/proj_del.py").exists())
+        self.assertFalse((agent_dir / "app/framework/new_feature.py").exists())
 
         # Boundaries remain untouched byte-for-byte.
         self.assertEqual((target / MANIFEST).read_bytes(), protected_bytes["manifest"])
@@ -413,15 +399,6 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual((agent_dir / ".env.example").read_bytes(), protected_bytes["env_example"])
         self.assertEqual((agent_dir / ".env.local").read_bytes(), protected_bytes["env_local"])
         self.assertEqual((agent_dir / "my_extra_file.py").read_bytes(), protected_bytes["extra"])
-
-        # Subsequent diff with aligned base sees zero remaining framework diffs.
-        after = json.loads(self._cli(
-            "template-diff", "agent", "--target", target,
-            "--from-commit", self.target_sha, "--ref", self.target_sha, "--sources", self.sources_file,
-        ))
-        self.assertEqual(after["safe_sync"], {"add": [], "replace": [], "delete": []})
-        self.assertEqual(after["conflicts"], [])
-        self.assertEqual(after["framework_overrides"], [])
 
     def test_legacy_top_level_monorepo_diff_and_adopt_sync(self):
         target, agent_dir = self._make_project(
@@ -434,16 +411,13 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertIn("agent/app/framework/core.py", diff_data["safe_sync"]["replace"])
         self.assertIn("frontend/src/modules/agent/core/api.ts", diff_data["safe_sync"]["replace"])
         self.assertIn("agent/app/framework/same.py", [item["path"] for item in diff_data["framework_overrides"]])
-        applied = json.loads(self._cli(
-            "template-sync", "agent", "--target", target, "--to", self.target_sha,
-            "--sources", self.sources_file, "--adopt-template",
-        ))
-        self.assertIn("agent/app/framework/same.py", applied["adopted_overrides"])
-        self.assertEqual(read_text(agent_dir / "app/framework/same.py"), "same\n")
-        self.assertEqual(read_text(target / "frontend/src/modules/agent/core/api.ts"), "export const v = 2;\n")
+        self._cli("template-sync", "agent", "--target", target, "--to", self.target_sha,
+                  "--sources", self.sources_file, "--adopt-template", ok=False)
+        self.assertEqual(read_text(agent_dir / "app/framework/same.py"), "local same\n")
+        self.assertEqual(read_text(target / "frontend/src/modules/agent/core/api.ts"), "export const v = 1;\n")
 
-    def test_sync_adopt_template_rollback_on_failure(self):
-        target, agent_dir = self._make_project(layout="flat", base="none", port=15002)
+    def test_sync_rollback_on_failure(self):
+        target, agent_dir = self._make_project(layout="flat", base="none", port=15002, modern=True)
         write_text(agent_dir / "app/framework/same.py", "local same\n")
         write_text(agent_dir / "app/framework/conflict.py", "local conflict\n")
         same_before = (agent_dir / "app/framework/same.py").read_bytes()
@@ -460,7 +434,7 @@ class TemplateDiffTests(unittest.TestCase):
         with patch.object(Path, "unlink", autospec=True, side_effect=flaky_unlink):
             self._cli(
                 "template-sync", "agent", "--target", target, "--to", self.target_sha,
-                "--sources", self.sources_file, "--adopt-template", ok=False,
+                "--sources", self.sources_file, ok=False,
             )
 
         self.assertEqual((agent_dir / "app/framework/same.py").read_bytes(), same_before)
@@ -510,9 +484,9 @@ class TemplateDiffTests(unittest.TestCase):
         write_json(sources, {"source_mode": "local", "agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": str(repo)}})
         applied = json.loads(self._cli(
             "template-sync", "agent", "--target", target, "--to", new_sha,
-            "--sources", sources, "--adopt-template",
+            "--sources", sources, "--adopt-template", "--dry-run",
         ))
-        self.assertEqual(read_text(target / "app/framework/core.py"), "v2\n")
+        self.assertEqual(read_text(target / "app/framework/core.py"), "v1\n")
         self.assertEqual(read_text(target / ".gitignore"), "# Merged project root gitignore\n.venv/\n")
         self.assertEqual(read_text(target / ".gitattributes"), "# Merged gitattributes\n")
         self.assertEqual(read_text(target / "README.md"), "# Merged Project README\n")
@@ -593,16 +567,16 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(fe_diff["framework_overrides"], [])
         fe_sync = json.loads(self._cli(
             "template-sync", "frontend", "--target", target, "--to", v2_sha,
-            "--sources", sources, "--adopt-template",
+            "--sources", sources, "--adopt-template", "--dry-run",
         ))
-        self.assertIn("services/frontend/src/base/auth/auth-api.ts", fe_sync["applied"]["replaced"])
+        self.assertIn("services/frontend/src/base/auth/auth-api.ts", fe_sync["planned"]["replace"])
         self.assertEqual(read_text(fe_dir / "src/modules/home/HomePage.tsx"), "export const home = 'custom';\n")
 
         be_sync = json.loads(self._cli(
             "template-sync", "backend", "--target", target, "--to", v2_sha,
-            "--sources", sources, "--adopt-template",
+            "--sources", sources, "--adopt-template", "--dry-run",
         ))
-        self.assertIn("services/backend/app-core/Core.java", be_sync["applied"]["replaced"])
+        self.assertIn("services/backend/app-core/Core.java", be_sync["planned"]["replace"])
         self.assertEqual(read_text(be_dir / "scripts/linux/toolchain.sh"), "orders-backend.jar\n")
         self.assertEqual(read_text(be_dir / "app-business/Biz.java"), "class Biz { int v = 999; }\n")
 
@@ -628,7 +602,7 @@ class TemplateDiffTests(unittest.TestCase):
         back = target / "services/backend"
         _write_files(back, {name: "custom\n" for name in names})
         self._cli("template-sync", "backend", "--target", target, "--to", second, "--sources", cfg,
-                  "--adopt-template")
+                  "--adopt-template", ok=False)
         self.assertEqual(read_json(target / MANIFEST), plan)
         for name in names:
             self.assertEqual(read_text(back / name), "custom\n", name)
@@ -662,12 +636,16 @@ class TemplateDiffTests(unittest.TestCase):
         git(repo, "init", "-q", "-b", "main")
         _write_files(repo, {"standards/auth-contract.md": "v1", "java-backend-template/version": "v1"})
         old = _commit(repo, "v1")
+        from test_startup_scripts import declaration
+        write_json(repo / "python-service-template/startup.json", declaration("python-service", []))
         _write_files(repo, {"python-service-template/version": "v2"})
         new = _commit(repo, "v2")
         cfg = self.work / "app.json"
         write_json(cfg, {"source_mode": "local", "app": {"local_path": str(repo)}})
         target = self.work / "target"
+        from project_init.plan import startup_plan
         plan = project_plan(target, "demo", "java-backend")
+        plan["startup"] = startup_plan(plan)
         plan["sources"]["repos"]["app"] = {"mode": "local", "url": "", "ref": "main", "commit": old}
         plan["components"]["backend"]["source_commit"] = old
         write_json(target / MANIFEST, plan)
@@ -677,26 +655,12 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(preview["sources"]["repos"]["app"]["commit"], old)
         self.assertEqual(read_json(target / MANIFEST), plan)
 
-    def test_template_finalize_agent_and_rollback(self):
-        from project_init import root_assets
-
+    def test_legacy_finalize_rejects_source_rewrite(self):
         target, agent = self._make_project(base="none")
-        plan = read_json(target / MANIFEST)
-        root_assets.render(target, plan)
-        (agent / ".env.local").unlink()
-        for file in ("AGENTS.md", "service.sh", "service.ps1", "scripts/template.py",
-                     "uv.lock", "Dockerfile", "compose.yaml", "docs/README.md"):
-            write_text(agent / file, "fixture\n")
-        app = agent / "application.json"
-        write_json(app, {"name": "demo-agent", "version": "0.1.0", "backend_dir": "services/agent"})
-        args = ("template-finalize", "agent", "--target", target, "--commit")
-        self._cli(*args, self.target_sha, "--dry-run")
-        self.assertEqual(read_json(target / MANIFEST), plan)
-        self._cli(*args, self.target_sha)
-        self.assertEqual(read_json(app)["source"]["commit"], self.target_sha)
-        saved = {p: p.read_bytes() for p in (app, target / MANIFEST)}
-        (agent / "app/business/agent.py").unlink()
-        self.assertIn("已回滚", self._cli(*args, self.base_sha, ok=False))
+        saved = {p: p.read_bytes() for p in (agent / "application.json", target / MANIFEST)}
+        args = ("template-finalize", "agent", "--target", target, "--commit", self.target_sha)
+        self._cli(*args, "--dry-run")
+        self.assertIn("旧项目", self._cli(*args, ok=False))
         for path, data in saved.items():
             self.assertEqual(path.read_bytes(), data)
 

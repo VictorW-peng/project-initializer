@@ -10,7 +10,7 @@ from unittest.mock import patch
 from project_init import assembly, wiring
 from project_init.common import read_json, read_text, resource, write_json, write_text
 from project_init.plan import project_plan, replan
-from project_init.root_assets import render
+from test_assets import render
 from project_init.source import configuration, git, required, resolve
 from template_sources import require_repo
 from test_cli import CommandCase
@@ -236,18 +236,17 @@ for (const suffix of ['Chatty', 'x/chat', 'chat%2FS', 'chat%25', '%ZZ', 'app']) 
                 for name in ("dev.sh", "dev.ps1"):
                     script = read_text(folder / "scripts" / name)
                     self.assertNotIn("sync-agent-lock", script)
-                    for token in ("AGENT_BRIDGE_ENABLED", "AGENT_BRIDGE_BASE_URL", "AGENT_AUTH_MODE",
-                                  "required", "AGENT_ID", "AGENT_BRIDGE_COOKIE_NAME", "app_session_demo-backend_",
-                                  f"http://127.0.0.1:{port}"):
-                        self.assertIn(token, script)
                     self.assertNotIn("AGENT_BRIDGE_TOKEN=", script)
                 self.assertFalse((folder / "scripts/sync-agent-lock.cjs").exists())
                 self.assertNotIn("/chat/", read_text(folder / "README.md"))
                 self.assertNotIn("react-markdown", read_text(folder / "docs/STATUS.md"))
                 for name in ("compose.yaml", "compose.dev.yaml"):
                     compose = read_text(folder / "deploy" / name)
-                    self.assertIn('AGENT_AUTH_MODE: "required"', compose)
-                    self.assertIn("AGENT_BRIDGE_APP_ID:", compose)
+                    from project_init.environment import derived
+                    settings = derived(plan, "agent", "local")
+                    self.assertEqual(settings["bridge_base_url"], f"http://127.0.0.1:{port}")
+                    self.assertEqual(settings["bridge_cookie"], "app_session_demo-backend_local")
+                    self.assertEqual(settings["agent_auth"], "required")
                     self.assertIn("AGENT_BRIDGE_TOKEN:", compose)
                     self.assertIn("AGENT_PROXY_TARGET:", compose)
 
@@ -297,9 +296,9 @@ class AgentDeliveryTests(CommandCase):
         for name, broken in (("src/app/modules/registry.ts", "AppModule[]"), ("src/modules/agent/manifest.ts", "businessSlot:"),
                              ("vite.config.ts", "target: agentProxyTarget"), ("deploy/nginx/start.sh", "proxy_buffering off"),
                              ("deploy/nginx/site.conf.template", "X-Agent-Service-Token"),
-                             ("../backend/.env.local", "AGENT_BRIDGE_ENABLED=true"),
-                             ("../../scripts/dev.sh", "AGENT_AUTH_MODE=required"),
-                             ("../../deploy/compose.yaml", "AGENT_BRIDGE_COOKIE_NAME")):
+                             ("../backend/.env.example", "AGENT_BRIDGE_ENABLED=true"),
+                             ("../agent/.env.example", "AGENT_AUTH_MODE=required"),
+                             ("../../deploy/compose.yaml", "AGENT_BRIDGE_BASE_URL")):
             with self.subTest(name=name):
                 file = self.front / name
                 original = read_text(file)
@@ -313,8 +312,8 @@ class AgentDeliveryTests(CommandCase):
     def test_python_append_preserves_startup_identity_and_private_files(self):
         self.new("--project-id", "orders", base="python-react")
         backend = self.root / "services/backend"
-        private = backend / ".env.local.local"
-        write_text(private, "DATABASE__URL=DO_NOT_PRINT")
+        private = backend / ".env.test"
+        write_text(private, "DATABASE_PASSWORD=DO_NOT_PRINT")
         old = read_json(self.root / "project-manifest.json")
         original = private.read_bytes()
         out = self.cli("add", "agent", "--target", self.root, *self.opts)
@@ -324,7 +323,7 @@ class AgentDeliveryTests(CommandCase):
         new = read_json(self.root / "project-manifest.json")
         self.assertEqual(old["project"], new["project"])
         self.assertEqual(old["wiring"]["application"], new["wiring"]["application"])
-        self.assertIn("setup", read_text(self.root / "docs/STATUS.md"))
+        self.assertIn("dev start", read_text(self.root / "docs/STATUS.md"))
         self.cli("doctor", self.root)
 
     def test_api_without_chat(self):
@@ -350,13 +349,15 @@ class AgentDeliveryTests(CommandCase):
     def test_python_without_bridge_switch(self):
         export = assembly.export_component
 
-        def missing_switch(root, source, manifest, role, **options):
-            export(root, source, manifest, role, **options)
-            if role == "backend":
-                path = root / "services/backend/.env.test"
-                write_text(path, read_text(path).replace("AGENT_BRIDGE_ENABLED=", "UNRELATED="))
+        from project_init import startup
+        original = startup.declarations
 
-        with patch.object(assembly, "export_component", side_effect=missing_switch):
+        def missing_switch(*args, **kwargs):
+            data = original(*args, **kwargs)
+            data["backend"]["inputs"] = [i for i in data["backend"]["inputs"] if i["key"] != "AGENT_BRIDGE_ENABLED"]
+            return data
+
+        with patch.object(startup, "declarations", side_effect=missing_switch):
             result = self.cli("new", self.root, "--name", "Demo", "--base", "python-backend", "--no-commit",
                               "--capabilities", "agent", *self.opts, ok=False)
             self.assertIn("AGENT_BRIDGE_ENABLED", result)
@@ -380,7 +381,7 @@ class AgentDeliveryTests(CommandCase):
         for name, marker in (("src/app/bootstrap/init_app.py", "agent_router"),
                              ("src/app/system/agent_access.py", "class AgentAccess"),
                              ("src/app/core/config.py", "agent_bridge_token"),
-                             (".env.production", "AGENT_BRIDGE_APP_ID=")):
+                             ("startup.json", "AGENT_BRIDGE_APP_ID")):
             with self.subTest(name=name):
                 path = backend / name
                 original = read_text(path)
@@ -401,18 +402,18 @@ class AgentDeliveryTests(CommandCase):
         result = self.cli("doctor", self.root)
         self.assertNotIn("PY2", result)
         backend = self.root / "services/backend"
-        self.assertIn("APP__SERVICE_NAME=" + "x" * 120 + "-backend", read_text(backend / ".env.local"))
+        self.assertIn("APP_NAME=" + "x" * 120 + "-backend", read_text(backend / ".env.local"))
         manifest = self.root / "project-manifest.json"
         data = read_json(manifest)
         data["project"]["id"] += "x"
         write_json(manifest, data)
-        self.assertIn("APP__SERVICE_NAME", self.cli("doctor", self.root, ok=False))
+        self.assertIn("APP_NAME", self.cli("doctor", self.root, ok=False))
         module = read_text(self.front / "src/modules/agent/manifest.ts")
         self.assertIn("/chat/*", module)
         self.assertIn("const pageHome = import.meta.env.BASE_URL + 'chat';",
                       read_text(self.front / "src/modules/agent/identity.ts"))
         self.assertIn("businessSlot:", module)
-        self.assertIn("127.0.0.1:15012", read_text(self.root / "scripts/dev.sh"))
+        self.assertIn("127.0.0.1:15012", read_text(self.root / "services/agent/.env.example"))
         data["project"]["id"] = "x" * 120
         write_json(manifest, data)
         write_text(backend / "src/app/bootstrap/init_app.py", "")
