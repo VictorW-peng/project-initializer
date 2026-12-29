@@ -1,7 +1,7 @@
 {
   "id": "react-frontend",
   "runtime": {"health_path": "/runtime-config.json"},
-  "docker": {"dockerfile": "Dockerfile", "container_port": 15010},
+  "docker": {"dockerfile": "Dockerfile", "container_port": 15010, "target": "development"},
   "source_repo": "app",
   "source_subdir": "react-frontend-template",
   "exclude": [],

@@ -70,10 +70,10 @@ def proxy_edits(frontend, port):
     for name in ("health", "metrics"):
         swap(VITE, "  proxy['/" + name + "'] = { target: apiProxyTarget };\n", "")
 
-    swap(START, "API_PROXY_TARGET=${API_PROXY_TARGET:-http://127.0.0.1:15011}",
-         'API_PROXY_TARGET=${API_PROXY_TARGET:?Set API_PROXY_TARGET}')
-    swap(START, "AGENT_PROXY_TARGET=${AGENT_PROXY_TARGET:-}",
-         "AGENT_PROXY_TARGET=${AGENT_PROXY_TARGET:?Set AGENT_PROXY_TARGET}\n" + NGINX_GUARD)
+    # Keep the component's file parser and explicit empty-value semantics. Check
+    # the resolved values before Nginx interpolation, never in the host shell.
+    assignment = """AGENT_PROXY_TARGET=$(printf %s "$settings" | jq -r '.AGENT_PROXY_TARGET // ""')"""
+    swap(START, assignment, assignment + "\n" + NGINX_GUARD)
     swap(START, "proxy_pass ${AGENT_PROXY_TARGET}/api/;", "proxy_pass ${AGENT_PROXY_TARGET}/api/agent/;")
     for modifier, suffix in (("=", ""), ("^~", "/")):
         swap(SITE, "        location " + modifier + " ${BASE}api/health" + suffix +
@@ -169,7 +169,8 @@ def check_host(frontend, manifest, errors):
             errors.append(f"{path} 轻量应用装配不匹配")
 
     require(VITE, "const apiProxyTarget = values.API_PROXY_TARGET;", SAME_TARGET, SHARED_REWRITE)
-    require(START, NGINX_GUARD, "${API_PROXY_TARGET:?Set API_PROXY_TARGET}", "${AGENT_PROXY_TARGET:?Set AGENT_PROXY_TARGET}")
+    require(START, NGINX_GUARD, "jq -er .API_PROXY_TARGET", "jq -r '.AGENT_PROXY_TARGET",
+            "proxy_pass ${AGENT_PROXY_TARGET}/api/agent/;")
     require(PROXY_TEST, "process.env.AGENT_PROXY_TARGET = process.env.API_PROXY_TARGET;", "/api/agent/events?cursor=12")
     require(DEPLOY_TEST, "'/api/agent/health'")
     port = manifest["components"]["agent"]["ports"]["http"]

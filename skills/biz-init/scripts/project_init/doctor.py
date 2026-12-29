@@ -75,6 +75,9 @@ def require(root, entries, errors):
 def inspect_scripts(root, manifest, errors):
     require(root, ["scripts/startup.py", "scripts/startup_contract.py", "scripts/startup.schema.json",
                    "scripts/environment.py", "scripts/dev.sh", "scripts/dev.ps1"], errors)
+    from .root_assets import runtime_plan
+    if "PLAN = " + repr(runtime_plan(manifest)) not in read_text(root / "scripts/startup.py").splitlines():
+        errors.append("scripts/startup.py 项目标识、端口、探针或依赖图与清单不一致")
     for name in ("dev.ps1", "dev.sh"):
         if "startup.py" not in read_text(root / "scripts" / name):
             errors.append(f"scripts/{name} 缺少项目入口")

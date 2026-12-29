@@ -1,6 +1,6 @@
 # 容器与部署
 
-开发时从项目根使用 Docker Compose v2。设置 COMPOSE_DISABLE_ENV_FILE=1，禁止隐式加载裸 .env。组件各自加载只读挂载的 .env.local，Compose 不解析内容。宿主机显式注入优先，包括空值。仅开发文件中的数据库回环地址可转换为 host.docker.internal，内网和远端不变，容器路由仍须单独核准。桥接时给 Agent 提供容器可达、证书链受信的 HTTPS AGENT_BRIDGE_BASE_URL，可放在 Agent 自己的 .env.local，或在生产用 AGENT_ENV_FILE 加 -f deploy/compose.agent.file.yaml 指定。进程未传值时，Compose 保留文件选择权，Agent 校验最终地址。缺地址或无法提供受信 HTTPS 时，请配置后再启动或改用本机原生启动。
+开发时从项目根使用 Docker Compose v2。React、Java 和 Python 应用在开发编排中构建 development 阶段。React 使用 Vite 加载 local 的公开运行配置，生产仍部署 Nginx 镜像。设置 COMPOSE_DISABLE_ENV_FILE=1，禁止隐式加载裸 .env。组件各自加载只读挂载的 .env.local，Compose 不解析内容。宿主机显式注入优先，包括空值。仅开发文件中的数据库回环地址可转换为 host.docker.internal，内网和远端不变，容器路由仍须单独核准。桥接时给 Agent 提供容器可达、证书链受信的 HTTPS AGENT_BRIDGE_BASE_URL，可放在 Agent 自己的 .env.local，或在生产用 AGENT_ENV_FILE 加 -f deploy/compose.agent.file.yaml 指定。进程未传值时，Compose 保留文件选择权，Agent 校验最终地址。缺地址或无法提供受信 HTTPS 时，请配置后再启动或改用本机原生启动。
 
 先执行 dev update，按需准备各服务 .startup/targets 目录。仅前台准备时允许容器账号写入，常驻只读。以下示意仅适用于同时包含后端与 PostgreSQL Agent 的组合。仅运行项目中实际需要的命令，无数据库则直接启动。选择芯境时提供 XJ_PUBLIC_KEY_HOST_FILE，并在准备和启动命令中均加入 -f deploy/compose.xinjing.yaml。证书验证另按服务只读挂载根证书并指定 DATABASE_SSL_ROOT_CERT。
 

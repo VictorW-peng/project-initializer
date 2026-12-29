@@ -10,7 +10,7 @@ from unittest.mock import patch
 from project_init import assembly, light
 from project_init.common import contract, read_json, read_text, resource, write_json, write_text
 from project_init.plan import project_plan, replan, runtime_records
-from project_init.root_assets import render
+from test_assets import render
 from project_init.source import configuration
 from test_cli import CommandCase
 
@@ -56,30 +56,24 @@ class LightPlanTests(CommandCase):
         plan = project_plan(self.root, "Demo", "react-frontend", ["agent"], public_path="/tools/",
                             ports={"frontend": 15210, "agent": 15211})
         render(self.root, plan)
-        for script in ("dev.ps1", "dev.sh"):
-            body = read_text(self.root / "scripts" / script)
-            for value in ("AGENT_LIGHT_ENABLED", "AGENT_API_PREFIX", "/api/agent/health", "AGENT_ID",
-                          "AGENT_AUTH_MODE", "required", "AGENT_BRIDGE_ENABLED", "/tools/api",
-                          "http://127.0.0.1:15210,http://localhost:15210"):
-                self.assertIn(value, body)
-            self.assertNotIn("AGENT_BRIDGE_BASE_URL", body)
+        from project_init.environment import derived
+        values = derived(plan, "agent", "local")
+        self.assertEqual(values["agent_prefix"], "/api/agent")
+        self.assertEqual(values["agent_auth"], "required")
+        self.assertEqual(values["light_enabled"], "true")
+        self.assertEqual(values["bridge_enabled"], "false")
+        self.assertEqual(values["web_origins"], "http://127.0.0.1:15210,http://localhost:15210")
+        self.assertIn("/api/agent/health", read_text(self.root / "scripts/startup.py"))
         for filename in ("compose.yaml", "compose.dev.yaml"):
             body = read_text(self.root / "deploy" / filename)
             self.assertEqual(body.count('"http://agent:8000"'), 2)
             self.assertIn("127.0.0.1:15211:8000", body)
-            for key, value in (("AGENT_LIGHT_ENABLED", "true"), ("AGENT_AUTH_MODE", "required"),
-                               ("AGENT_API_PREFIX", "/api/agent"), ("AGENT_BRIDGE_ENABLED", "false"),
-                               ("AUTH__COOKIE_PATH", "/tools/api")):
-                self.assertIn(f'{key}: "{value}"', body)
-            self.assertIn("${AGENT_ID:?", body)
-            self.assertIn("http://127.0.0.1:8000/api/agent/health", body)
-            if filename == "compose.yaml":
-                self.assertIn("${POSTGRESQL_DATABASE_URL:?", body)
-            self.assertNotIn("host.docker.internal", body)
+            self.assertIn('AUTH_COOKIE_PATH: "/tools/api"', body)
+            self.assertIn('DATABASE_TYPE: "postgresql"', body)
             self.assertNotIn("AGENT_BRIDGE_TOKEN", body)
-            self.assertIn("http://localhost:15210" if ".dev." in filename else "${AUTH__WEB_ORIGINS:?", body)
+            self.assertIn("AUTH_WEB_ORIGINS:", body)
         status = read_text(self.root / "docs/STATUS.md")
-        for marker in ("scripts/export_application.py", "OPENAPI_SOURCE", "light_app", "AGENT_ID", "14"):
+        for marker in ("light_app", "AGENT_ID", "PostgreSQL"):
             self.assertIn(marker, status)
         self.assertNotIn("另接可信", status)
 
@@ -102,7 +96,7 @@ class LightDeliveryTests(CommandCase):
         for env in ("local", "test", "production"):
             body = read_text(self.front / f".env.{env}")
             for key in ("AGENT_PROXY_TARGET", "API_PROXY_TARGET"):
-                self.assertIn(f"{key}=http://127.0.0.1:{port}", body.splitlines())
+                self.assertEqual(f"{key}=http://127.0.0.1:{port}" in body.splitlines(), env == "local")
         for name, value in (("vite.config.ts", "rewriteAgentPath(url, paths.base, 'shared')"),
                             ("deploy/nginx/start.sh", "proxy_pass ${AGENT_PROXY_TARGET}/api/agent/;"),
                             ("tests/contract/proxy-declarations.test.mjs", "/api/agent/events?cursor=12")):
@@ -111,8 +105,8 @@ class LightDeliveryTests(CommandCase):
             self.assertNotIn("127.0.0.1:15011", body)
         self.assertNotIn("${API_PROXY_TARGET}/health", read_text(self.front / "deploy/nginx/site.conf.template"))
         self.assertTrue((self.agent / "scripts/export_application.py").is_file())
-        self.assertFalse((self.agent / ".env.local").exists())
-        self.assertIn("AGENT_LIGHT_ENABLED=false", read_text(self.agent / ".env.example"))
+        self.assertTrue((self.agent / ".env.local").exists())
+        self.assertIn("AGENT_LIGHT_ENABLED=true", read_text(self.agent / ".env.example"))
         self.cli("doctor", self.root)
 
     @unittest.skipUnless(shutil.which("node"), "Node required to exercise generated TypeScript in memory")
@@ -185,15 +179,15 @@ for (const base of ['/', '/tools/']) {
                 item.update(name="demo-frontend", version="0.1.0")
             self.assertEqual(read_json(front / "package-lock.json"), expected)
         for file, original, wrong in (
-                (front / ".env.test", "API_PROXY_TARGET=http://127.0.0.1:15216", "API_PROXY_TARGET=http://127.0.0.1:15011"),
+                (front / ".env.example", "API_PROXY_TARGET=http://127.0.0.1:15216", "API_PROXY_TARGET=http://127.0.0.1:15011"),
                 (front / "vite.config.ts", "'shared'", "'service'"),
                 (front / "deploy/nginx/start.sh", "${AGENT_PROXY_TARGET}/api/agent/", "${AGENT_PROXY_TARGET}/api/"),
                 (front / "tests/contract/proxy-declarations.test.mjs", "/api/agent/events?", "/api/events?"),
-                (self.root / "scripts/dev.ps1", "/api/agent/health", "/health"),
-                (self.root / "deploy/compose.dev.yaml", 'AGENT_BRIDGE_ENABLED: "false"', 'AGENT_BRIDGE_ENABLED: "true"'),
-                (self.root / "deploy/compose.dev.yaml", "/api/agent/health", "/api/health"),
+                (self.root / "scripts/startup.py", "/api/agent/health", "/health"),
+                (self.agent / ".env.example", "AGENT_LIGHT_ENABLED=true", "AGENT_LIGHT_ENABLED=false"),
+                (self.root / "deploy/compose.dev.yaml", "/tools/api", "/api"),
                 (self.root / "deploy/compose.yaml", 'API_PROXY_TARGET: "http://agent:8000"', 'API_PROXY_TARGET: "http://backend:15011"'),
-                (self.root / "deploy/compose.yaml", 'AGENT_API_PREFIX: "/api/agent"', 'AGENT_API_PREFIX: "/api"'),
+                (self.agent / ".env.example", "AGENT_API_PREFIX=/api/agent", "AGENT_API_PREFIX=/api"),
                 (self.agent / "app/business/light/settings.py", "AGENT_AUTH_MODE", "missing"),
                 (module / "AgentHome.tsx", "business:agent:use", "wrong")):
             with self.subTest(file=file.name):
@@ -227,9 +221,10 @@ for (const base of ['/', '/tools/']) {
     def test_add_protects_customizations(self):
         self.new("--public-path", "/tools/")
         add = ("add", "agent", "--target", self.root, *self.opts)
-        path = self.front / ".env.local"
+        path = self.front / "deploy/nginx/start.sh"
         original = read_text(path)
-        write_text(path, original.replace("127.0.0.1:15011", "127.0.0.1:15888"))
+        self.assertIn("jq -r '.AGENT_PROXY_TARGET", original)
+        write_text(path, original.replace("jq -r '.AGENT_PROXY_TARGET", "jq -r '.CUSTOM_TARGET"))
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and ".git" not in p.parts}
         self.assertIn(path.name, self.cli(*add, ok=False))
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and ".git" not in p.parts})

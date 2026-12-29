@@ -1,7 +1,7 @@
 """Opt-in login wiring. Only inspect distributed public templates, never deployment files."""
 import re
 
-from .common import ENVIRONMENTS, read_json, read_text, resource, set_env, write_json, write_text
+from .common import ENVIRONMENTS, read_json, read_text, resource, write_json, write_text
 
 REQUIRED = ("XJ_PUBLIC_KEY_FILE", "XJ_KID", "XJ_AUDIENCE", "XJ_RESOURCE_CODE")
 PRIVATE = (*REQUIRED, "XJ_BASE_ROLE_KEY", "XJ_LOCAL_MEMBER_IDS")
@@ -10,8 +10,6 @@ KEYS = (*DEFAULTS, *PRIVATE)
 RUNTIMES = {f"runtime-config/runtime-config.{env}.json": env for env in ENVIRONMENTS}
 RUNTIMES["public/runtime-config.json"] = "local"
 AUTH_KEYS = {"required", "loginPath", "loginMode", "localLoginEnabled"}
-DEV_CONFIG = "runtime-config.dev.json"
-DEV_MOUNT = f"./{DEV_CONFIG}:/app/dist/runtime-config.json:ro"
 
 
 def owner(manifest):
@@ -41,8 +39,7 @@ def notes(manifest):
 - `{entry}` 由 `{role}` 核验。使用根 scripts/dev 或 deploy/compose，向会话服务注入
   `{', '.join(REQUIRED)}`。容器通过部署覆盖文件把验签公钥只读挂载到 XJ_PUBLIC_KEY_FILE
   指向的容器路径。不得提交文件或把请求参数写入日志。仅配置当前会话负责方。
-- deploy/compose.dev.yaml 只读挂载 {DEV_CONFIG}，保留 production 构建和空默认权限，
-  仅为 local 会话服务显示本地登录。生产编排不使用这个文件。
+- 开发容器用 Vite 加载 local 的公开运行配置。生产使用 Nginx 和 production 构建，默认权限为空。
 - AUTH_LOGIN_MODE=xinjing。XJ_ENTRY_ENABLED 默认 true，缺配置服务应拒启。显式 false
   仅关首跳，不解除本地限制。XJ_FIRST_VISIT 默认 pending。按需配置 prelinked，
   或 base_role 与 XJ_BASE_ROLE_KEY，限有效非管理角色。
@@ -53,16 +50,6 @@ def notes(manifest):
   保留基础应用导出，另用 Java 的 xinjing.json 或 Python/轻量的 --scope xinjing 导出，
   显式设置 XINJING_OPENAPI_SOURCE 后在前端执行 npm run api:check -- --xinjing。
 """
-
-
-def _public_env(path, *, example=False, selected=False):
-    body = read_text(path)
-    expected = DEFAULTS if selected else {"AUTH_LOGIN_MODE": "local", "XJ_ENTRY_ENABLED": "false",
-                                          "XJ_FIRST_VISIT": "pending"}
-    for key in KEYS:
-        values = re.findall(rf"(?m)^{key}=(.*)$", body)
-        if values != [expected.get(key, "")] and not (example and key != "AUTH_LOGIN_MODE" and values == [""]):
-            raise ValueError(f"{path} 缺少或不符合公开默认值 {key}")
 
 
 def _runtime(path, mode, local):
@@ -98,17 +85,6 @@ def _test_login_modes(front):
     write_text(spec, read_text(spec) + "\n" + scenario)
 
 
-def _dev_config(front):
-    # Nginx requires a production build and refuses any default permissions.
-    # Keep that exact public contract, showing only the local login affordance.
-    path = front / "runtime-config/runtime-config.production.json"
-    data = _runtime(path, "xinjing", False)
-    if data["app"].get("env") != "production" or data.get("permissions", {}).get("localDefaults") != []:
-        raise ValueError(f"{path} 镜像要求 production 和空的默认权限")
-    data["auth"]["localLoginEnabled"] = True
-    return data
-
-
 def configure(root, manifest):
     role = owner(manifest)
     if not role:
@@ -120,7 +96,6 @@ def configure(root, manifest):
         data = _runtime(path, "local", True)
         data["auth"].update(loginMode="xinjing", localLoginEnabled=env == "local")
         write_json(path, data)
-    write_json(root / "deploy" / DEV_CONFIG, _dev_config(front))
     _test_login_modes(front)
 
 
@@ -226,7 +201,10 @@ def inspect(root, manifest, report):
     for name, env in RUNTIMES.items():
         path = front / name
         if enabled:
-            _runtime(path, "xinjing", env == "local")
+            data = _runtime(path, "xinjing", env == "local")
+            if env == "production" and (data["app"].get("env") != "production"
+                                        or data.get("permissions", {}).get("localDefaults") != []):
+                raise ValueError(f"{path} 镜像要求 production 和空的默认权限")
         elif path.is_file() and read_json(path).get("auth", {}).get("loginMode", "local") != "local":
             report.errors.append(f"{path} 未选择芯境登录")
     if not enabled:
@@ -238,8 +216,6 @@ def inspect(root, manifest, report):
         report.errors.append("前端不得包含服务端芯境配置")
     _check_server(server, parts[role]["template"])
     _check_front(front)
-    if read_json(root / "deploy" / DEV_CONFIG) != _dev_config(front):
-        report.errors.append(f"deploy/{DEV_CONFIG} 开发容器仅应打开本地登录展示")
     if not (root / "deploy/compose.xinjing.yaml").is_file():
         report.errors.append("缺少芯境只读公钥挂载")
     report.warnings.append(f"{role} 芯境部署待核验 {', '.join(REQUIRED)}，请确认首管通道及 XJ_LOCAL_MEMBER_IDS")

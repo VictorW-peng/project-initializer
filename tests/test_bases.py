@@ -60,7 +60,7 @@ class BaseExportTests(unittest.TestCase):
         self.assertIn("127.0.0.1:15210/tools/app", read_text(front / "docs/guide.md"))
         self.assertIn(r":15210\/tools\/app", read_text(front / "tests/readme.test.mjs"))
         self.assertIn(":15212", read_text(front / "tests/tool-config.test.mjs"))
-        self.assertIn("FRONTEND_PORT ?? 15210", read_text(front / "vite.config.ts"))
+        self.assertIn("SERVER_PORT ?? 15210", read_text(front / "vite.config.ts"))
         self.assertIn("示例 <A&B>", read_text(front / "tests/e2e/app.spec.ts"))
 
         # Backend checks

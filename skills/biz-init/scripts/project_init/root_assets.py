@@ -178,12 +178,17 @@ def _documents(root: Path, manifest: dict, components: dict) -> None:
     _merge(root / "docs/STATUS.md", status)
 
 
-def _scripts(root, manifest, components):
-    plan = {"project": {k: manifest["project"][k] for k in ("id", "public_path")},
+def runtime_plan(manifest):
+    components = {k: manifest["components"][k] for k in START_ORDER if k in manifest["components"]}
+    return {"project": {k: manifest["project"][k] for k in ("id", "public_path")},
             "components": {k: {"dir": v["dir"], "template": v["template"], "ports": v["ports"]}
                            for k, v in components.items()}, "wiring": manifest["wiring"],
             "startup": manifest["startup"],
             "health": {role: health for role, _, _, _, health in runtime_records(manifest)}}
+
+
+def _scripts(root, manifest, components):
+    plan = runtime_plan(manifest)
     write_text(root / "startup.py", _template("scripts/startup.py").replace("{}  # @PLAN@", repr(plan)))
     for name in ("startup_contract.py", "environment.py"):
         write_text(root / name, read_text(Path(__file__).with_name(name)))

@@ -80,8 +80,6 @@ def compose(plan, env):
                     result.append(f'      {key}: "http://{upstream}:{upstream_port}"\n')
                 elif key == "API_PROXY_TARGET":
                     passthrough.add(key)
-            if dev and xinjing.owner(plan):
-                mounts.append(xinjing.DEV_MOUNT)
         if template in PREPARE:
             storage = plan["startup"]["storage"][role]
             if storage == "sqlite" and not dev:

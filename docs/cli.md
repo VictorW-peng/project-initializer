@@ -76,7 +76,7 @@ python -B "<skills_dir>\biz-init\scripts\cli.py" new ../orders --name orders --b
 - 根目录的首跳为 `/api/xinjing/entry`。子路径示例为 `/tools/api/xinjing/entry`，直接转给唯一的 `session_owner`。禁止在日志、网页配置、助手或模型中传递首跳参数。
 - 使用项目根 `scripts/dev` 或 `deploy/compose*.yaml`。部署给会话服务注入 `XJ_PUBLIC_KEY_FILE`、`XJ_KID`、`XJ_AUDIENCE`、`XJ_RESOURCE_CODE`。容器通过 Compose 覆盖文件只读挂载验签公钥，变量使用容器内路径。轻量服务按组合派生公开默认值。
 - 根原生脚本在本地登录模式下从组件进程移除继承的 `AUTH_LOGIN_MODE` 和 `XJ_*`。显式接入后仅会话服务保留这些部署输入，独立助手和网页仍隔离。
-- 接入芯境时，`deploy/compose.dev.yaml` 将 `deploy/runtime-config.dev.json` 只读挂载到网页容器的 `/app/dist/runtime-config.json`。它沿用生产构建、空默认权限及原有代理，只为 local 会话服务显示本地登录入口。关闭首跳仍可走本地登录，服务端权限不变。正式编排不挂载该文件。Java、Python 生产镜像的启动限制不变。
+- React 开发编排选择 development 阶段，Vite 读取 local 公开配置。生产使用 Nginx 与 production 构建，不挂载开发配置。仅本地允许默认登录入口，生产默认权限保持为空。
 - `AUTH_LOGIN_MODE=xinjing` 固定。`XJ_ENTRY_ENABLED` 默认 `true`，缺核验配置应拒绝启动。显式 `false` 只关首跳。`XJ_FIRST_VISIT` 默认 `pending`，待授权后由成员管理员核实主体，开通或关联再进入。可显式指定 `prelinked`，或 `base_role` 加 `XJ_BASE_ROLE_KEY`，限有效非管理角色。
 - 上线前确认首管通道。local 环境保留本地账号。test 和 production 的 `XJ_LOCAL_MEMBER_IDS` 默认空。需本地首管时指定有本地口令的成员，在部署副本同步设置 `auth.localLoginEnabled=true`，否则先预关联首管。网页只接收展示开关，服务端仍校验网页和 Bearer 登录。不要把名单写回公开文件。
 - `doctor` 检查生成基线，包含基础应用与选配管理契约的分离、服务归属、代理和三环境声明。`check` 与 `dev start` 只提示未设置的进程变量名和首管待核验事项。私有输入和真实准入由部署方另验。保留基础 `OPENAPI_SOURCE`，选配导出用 Java 的 `xinjing.json` 或 Python、轻量脚本 `--scope xinjing`。单独设置 `XINJING_OPENAPI_SOURCE` 后在前端执行 `npm run api:check -- --xinjing`。
@@ -208,7 +208,7 @@ python -B "<biz-init>/scripts/cli.py" env . --apply --json
 
 ## 开发容器的运行配置
 
-按生成的 `deploy/README.md` 运行开发编排。Java 和 Python 使用 development 阶段，宿主端口映射仍绑定回环。每个组件只读加载自己的 .env.local，显式注入含空值优先。仅开发容器中来自文件的回环数据库地址会转换。内网地址保持原样。Agent 桥接使用容器可达的受信 HTTPS，AGENT_BRIDGE_BASE_URL 可来自对应文件或进程。无法提供时使用原生开发入口。
+按生成的 `deploy/README.md` 运行开发编排。React、Java 和 Python 使用 development 阶段，宿主端口映射仍绑定回环。每个组件只读加载自己的 .env.local，显式注入含空值优先。仅开发容器中来自文件的回环数据库地址会转换。内网地址保持原样。Agent 桥接使用容器可达的受信 HTTPS，AGENT_BRIDGE_BASE_URL 可来自对应文件或进程。无法提供时使用原生开发入口。
 
 目标目录常驻只读，首次开通单独叠加 `deploy/compose.prepare.yaml`。部署使用 `deploy/compose.yaml`，按角色选择进程注入或外部文件覆盖，例如 AGENT_ENV_FILE 配 `deploy/compose.agent.file.yaml`。禁止把文件复制进镜像。测试及生产不自动填写配置。非交互和生产需要预置经批准的目标文件。
 

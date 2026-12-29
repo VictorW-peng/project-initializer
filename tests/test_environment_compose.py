@@ -20,3 +20,17 @@ class ComposeInputs(unittest.TestCase):
                     self.assertIn("AGENT_ENV_FILE", file_override("agent"))
                     if env == "local":
                         self.assertIn("../services/agent/.env.local:/run/config/local.env:ro", content)
+
+    def test_vite_only_in_development(self):
+        for base, caps in (("react-frontend", []), ("react-frontend", ["agent"]), ("python-react", [])):
+            plan = project_plan(Path("web"), "Web", base, caps, public_path="/tools/")
+            plan["startup"] = startup_plan(plan)
+            with self.subTest(base=base, caps=caps):
+                dev = compose(plan, "local").split("\n  frontend:\n")[1].split("\n  backend:")[0]
+                self.assertIn("context: ../services/frontend\n      target: development", dev)
+                self.assertIn("APP_ENV: local", dev)
+                self.assertIn("APP_ENV_FILE: /run/config/local.env", dev)
+                prod = compose(plan, "production")
+                self.assertNotIn("target: development", prod)
+                self.assertNotIn("build:", prod)
+                self.assertIn("FRONTEND_IMAGE", prod)

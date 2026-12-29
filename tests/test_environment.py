@@ -370,6 +370,13 @@ else echo "Service is stopped."; fi
         self.dev("update", "--services", "backend")
         self.assertNotEqual(before, (folder / "calls").read_bytes())
 
+    def test_runtime_plan_tampering_is_rejected_offline(self):
+        self.new()
+        path = self.root / "scripts/startup.py"
+        text = path.read_text("utf8")
+        path.write_text(text.replace("'/health'", "'/wrong'"), "utf8")
+        self.assertIn("startup.py", self.call("doctor", self.root, code=1))
+
     def test_real_launchers_scoped_help(self):
         import shutil
         self.new()
