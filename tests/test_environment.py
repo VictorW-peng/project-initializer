@@ -283,6 +283,19 @@ class Generated(unittest.TestCase):
         self.env["APP_ENV"] = ""
         self.dev("check", code=2)
 
+    def test_idle_loopback_is_stopped_and_unresponsive_listener_is_conflict(self):
+        import socket
+
+        folder = self.new()
+        (folder / "service.ps1").write_text('"Service is not running."\nexit 3\n')
+        (folder / "service.sh").write_text('echo "Service is not running."\nexit 3\n')
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            self.env["SERVER_PORT"] = str(listener.getsockname()[1])
+            self.assertEqual(self.dev("status")["services"]["backend"]["state"], "stopped")
+            listener.listen()
+            self.assertEqual(self.dev("status", code=1)["services"]["backend"]["state"], "conflict")
+
     def test_ide_identity_is_verified_and_never_stopped(self):
         import http.server
         import threading

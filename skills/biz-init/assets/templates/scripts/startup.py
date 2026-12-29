@@ -215,7 +215,8 @@ def invoke(rec, action, interactive=False):
 
 
 def probe(rec, port):
-    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    # Windows can take slightly over two seconds to report a refused loopback connection.
+    connection = HTTPConnection("127.0.0.1", port, timeout=4 if WINDOWS else 2)
     try:
         connection.connect()
     except ConnectionRefusedError:
@@ -223,6 +224,7 @@ def probe(rec, port):
     except OSError:
         return "conflict"
     try:
+        connection.sock.settimeout(2)
         connection.request("GET", PLAN["health"][rec.role])
         response = connection.getresponse()
         identity = {"X-App-Project": PLAN["project"]["id"], "X-App-Env": rec.env,
