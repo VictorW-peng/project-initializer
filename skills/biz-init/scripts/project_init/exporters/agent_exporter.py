@@ -33,8 +33,18 @@ def export_agent(root: Path, source: Path, manifest: dict) -> None:
                    "由根 `scripts/dev` 入口启动。示例文件保留开发默认值，单独启动服务不会注入正式绑定。"
                    "应用和助手必须处于同一环境，通过正式访问策略核验每次登录。")
     else:
-        startup = ("使用服务脚本安装依赖并启动本地环境。访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。"
-                   "开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。")
+        if "startup" in manifest:
+            if manifest["startup"].get("storage", {}).get("agent") == "sqlite":
+                startup = ("从项目根目录运行 `dev start` 安装依赖并启动本地环境（当前显式选择 `local` 单进程 SQLite，"
+                           "`test` 与 `production` 仍使用 PostgreSQL）。访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。"
+                           "开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。")
+            else:
+                startup = ("从项目根目录运行 `dev start` 准备配置、安装依赖并启动本地环境（当前配置使用 PostgreSQL）。"
+                           "访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。"
+                           "开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。")
+        else:
+            startup = ("使用服务脚本安装依赖并启动本地环境。访问服务的 `GET /api/app` 核对名称、欢迎语与可用工具。"
+                       "开发认证只用于本地，测试和生产须在业务入口接入 `AccessPolicy`。")
     if "startup" in manifest:
         startup = startup.replace("注入 AGENT_ID 并从项目根脚本启动", "由根脚本派生 AGENT_ID，运行 dev start")
         startup = startup.replace("通过部署环境提供 `AGENT_ID` 和 `AGENT_BRIDGE_TOKEN`",

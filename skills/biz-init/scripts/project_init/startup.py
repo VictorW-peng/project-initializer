@@ -46,7 +46,8 @@ def describe(plan, roles, declarations):
             report[role] = {"verified": False, "reason": "未拉取来源，执行前核对模板声明",
                             "identity": plan["project"]["id"] + "-" + role,
                             "resources": ["PostgreSQL 专库、账号与授权"] if database == "postgresql" else (
-                               ["Oracle 服务名、schema 与 DBA 授权"] if database == "oracle" else [])}
+                               ["Oracle 服务名、schema 与 DBA 授权"] if database == "oracle" else (
+                               ["本机 local 单进程使用 SQLite，test/production 需 PostgreSQL 专库"] if database == "sqlite" else []))}
             continue
         db = data["database"]
         owner = app.get("session_owner", "none")

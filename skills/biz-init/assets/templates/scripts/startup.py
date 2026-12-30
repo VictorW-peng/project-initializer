@@ -9,11 +9,14 @@ import argparse
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import getpass
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import time
 import warnings
@@ -220,28 +223,106 @@ def invoke(rec, action, interactive=False):
     return proc.returncode, (proc.stdout or b"").decode("utf8", "replace")
 
 
+def _is_loopback_proc_ip(hex_ip, ipv6):
+    if ipv6:
+        if len(hex_ip) != 32:
+            return False
+        raw = b"".join(struct.pack("=I", int(hex_ip[i:i + 8], 16)) for i in range(0, 32, 8))
+        addr = ipaddress.IPv6Address(raw)
+        return addr.is_loopback or (addr.ipv4_mapped is not None and addr.ipv4_mapped.is_loopback)
+    if len(hex_ip) != 8:
+        return False
+    return ipaddress.IPv4Address(struct.pack("=I", int(hex_ip, 16))).is_loopback
+
+
+def linux_time_wait_only(port, proc_net=Path("/proc/net")):
+    """Return True only when Linux /proc/net proves residual TIME_WAIT and no listener on port."""
+    if WINDOWS or not sys.platform.startswith("linux"):
+        return False
+    has_time_wait = False
+    for name, ipv6 in (("tcp", False), ("tcp6", True)):
+        path = proc_net / name
+        try:
+            lines = path.read_text("ascii").splitlines()
+        except FileNotFoundError:
+            if not ipv6:
+                return False
+            continue
+        except (OSError, UnicodeError):
+            return False
+        if not lines:
+            return False
+        for line in lines[1:]:
+            if not line.strip():
+                continue
+            parts = line.split()
+            if len(parts) < 4:
+                return False
+            local_hex, sep1, local_port_hex = parts[1].partition(":")
+            rem_hex, sep2, rem_port_hex = parts[2].partition(":")
+            state = parts[3].upper()
+            if not (sep1 and sep2) or len(state) != 2:
+                return False
+            try:
+                local_port = int(local_port_hex, 16)
+                rem_port = int(rem_port_hex, 16)
+            except ValueError:
+                return False
+            if local_port == port:
+                if state != "06":
+                    return False
+                has_time_wait = True
+            elif rem_port == port:
+                try:
+                    loopback = (_is_loopback_proc_ip(local_hex, ipv6)
+                                and _is_loopback_proc_ip(rem_hex, ipv6))
+                except ValueError:
+                    return False
+                if loopback:
+                    if state in {"01", "02", "03"}:
+                        return False
+                    if state == "06":
+                        has_time_wait = True
+    if not has_time_wait:
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe_sock.bind(("127.0.0.1", port))
+    except OSError:
+        return False
+    return True
+
+
 def probe(rec, port):
     # Windows can take slightly over two seconds to report a refused loopback connection.
     connection = HTTPConnection("127.0.0.1", port, timeout=4 if WINDOWS else 2)
+    timed_out = False
     try:
         connection.connect()
     except ConnectionRefusedError:
         return "stopped"
+    except TimeoutError:
+        timed_out = True
     except OSError:
         return "conflict"
-    try:
-        connection.sock.settimeout(2)
-        connection.request("GET", PLAN["health"][rec.role])
-        response = connection.getresponse()
-        identity = {"X-App-Project": PLAN["project"]["id"], "X-App-Env": rec.env,
-                    "X-App-Service": rec.data["template"]}
-        if 200 <= response.status < 300 and all(response.getheader(k) == v for k, v in identity.items()):
-            return "healthy"
-        return "conflict"
-    except (OSError, HTTPException):
-        return "conflict"
+    else:
+        try:
+            connection.sock.settimeout(2)
+            connection.request("GET", PLAN["health"][rec.role], headers={"Connection": "close"})
+            response = connection.getresponse()
+            identity = {"X-App-Project": PLAN["project"]["id"], "X-App-Env": rec.env,
+                        "X-App-Service": rec.data["template"]}
+            if 200 <= response.status < 300 and all(response.getheader(k) == v for k, v in identity.items()):
+                if response.length is not None:
+                    response.read(min(response.length, 65536))
+                return "healthy"
+            return "conflict"
+        except (OSError, HTTPException):
+            return "conflict"
     finally:
         connection.close()
+    return "stopped" if timed_out and linux_time_wait_only(port) else "conflict"
 
 
 def status(rec):
@@ -343,7 +424,7 @@ def blockers(rec):
     problems = [e["key"] for e in rec.events if e["status"] == "missing"]
     if rec.value("PROJECT_ID") != PLAN["project"]["id"]:
         problems.append("PROJECT_ID")
-    if rec.value("DATABASE_SSL_MODE") in ("verify-ca", "verify-full"):
+    if rec.value("DATABASE_TYPE") == "postgresql" and rec.value("DATABASE_SSL_MODE") in ("verify-ca", "verify-full"):
         cert = rec.value("DATABASE_SSL_ROOT_CERT")
         folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
         if not cert or not (folder / cert).is_file():
@@ -352,7 +433,7 @@ def blockers(rec):
         path = rec.value("XJ_PUBLIC_KEY_FILE")
         if not path or not (ROOT / PLAN["components"][rec.role]["dir"] / path).is_file():
             problems.append("XJ_PUBLIC_KEY_FILE")
-    if rec.value("DATABASE_TYPE") == "sqlite" and (len(PLAN["components"]) > 1 or rec.env != "local"):
+    if rec.value("DATABASE_TYPE") == "sqlite" and (set(PLAN["components"]) != {"agent"} or rec.env != "local"):
         problems.append("DATABASE_TYPE")
     return sorted(set(problems))
 

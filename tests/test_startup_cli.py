@@ -238,3 +238,81 @@ class StartupCLI(CommandCase):
         self.assertEqual(read_json(self.root / MANIFEST)["components"]["agent"]["source_commit"], target)
         self.assertEqual((component / retained).read_text(), "keep")
         self.assertEqual((component / customized).read_text(), "merged")
+
+    def test_agent_upgrade_preserves_selected_storage_and_ignores_root_dev_and_test_host(self):
+        from unittest.mock import patch
+        from project_init.common import write_text
+        from project_init.doctor import Report
+        from project_init.plan import MANIFEST, project_plan
+        from project_init.startup import apply_identity
+        from test_startup_scripts import declaration
+
+        repo = self.work / "agent-upgrade"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        spec_v1 = declaration("agent", [])
+        write_json(repo / "backend/startup.json", spec_v1)
+        write_text(repo / "backend/app/framework/core.py", "v1\n")
+        write_text(repo / "backend/.env.example", "DATABASE_TYPE=postgresql\n")
+        write_text(repo / "backend/template.json", '{"version":"0.1.0"}\n')
+        git(repo, "add", "--all")
+        git(repo, "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "v1")
+        base_sha = git(repo, "rev-parse", "HEAD")
+
+        # Upstream updates framework and adds repo-root dev.* and test-host/.
+        spec_v2 = declaration("agent", [])
+        write_json(repo / "backend/startup.json", spec_v2)
+        write_text(repo / "backend/app/framework/core.py", "v2\n")
+        write_text(repo / "backend/.env.example", "DATABASE_TYPE=postgresql\n")
+        write_text(repo / "dev.ps1", "# template repo root launcher\n")
+        write_text(repo / "dev.sh", "#!/usr/bin/env bash\n")
+        write_text(repo / "test-host/index.html", "<html></html>\n")
+        write_json(repo / "test-host/package.json", {"name": "test-host", "dependencies": {}})
+        git(repo, "add", "--all")
+        git(repo, "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "v2")
+        target_sha = git(repo, "rev-parse", "HEAD")
+
+        cfg = self.work / "agent-sources.json"
+        write_json(cfg, {"agent": {"local_path": str(repo)}, "source_mode": "local"})
+
+        # Both PostgreSQL and explicit-SQLite standalone Agents preserve their storage on upgrade
+        # and never receive template repo-root dev.* or test-host/.
+        for selected in ("postgresql", "sqlite"):
+            with self.subTest(storage=selected):
+                target_root = self.work / f"solo-{selected}"
+                plan = project_plan(target_root, "Solo", "none", ["agent"], project_id="solo-" + selected)
+                plan["startup"] = startup_plan(plan, selected)
+                plan["sources"]["repos"]["agent"] = {"mode": "local", "ref": "main", "url": "", "commit": base_sha}
+                plan["components"]["agent"]["source_commit"] = base_sha
+                write_json(target_root / MANIFEST, plan)
+                comp = target_root / "services/agent"
+                write_text(comp / "app/framework/core.py", "v1\n")
+                write_text(comp / "template.json", '{"version":"0.1.0"}\n')
+                apply_identity(comp, plan, "agent", spec_v1, write=True)
+                write_text(comp / ".env.local", f"DATABASE_TYPE={selected}\n")
+
+                args = ["agent", "--target", target_root, "--sources", cfg]
+                diff = json.loads(self.cli("template-diff", *args, "--ref", target_sha))
+                self.assertIn("services/agent/app/framework/core.py", diff["safe_sync"]["replace"])
+                self.assertNotIn("dev.ps1", json.dumps(diff))
+                self.assertNotIn("dev.sh", json.dumps(diff))
+                self.assertNotIn("test-host", json.dumps(diff))
+                self.cli("template-sync", *args, "--to", target_sha)
+                self.assertEqual((comp / "app/framework/core.py").read_text(), "v2\n")
+                self.assertFalse((target_root / "dev.ps1").exists())
+                self.assertFalse((target_root / "dev.sh").exists())
+                self.assertFalse((target_root / "test-host").exists())
+                self.assertFalse((comp / "dev.ps1").exists())
+                self.assertFalse((comp / "test-host").exists())
+                storage = next(i for i in read_json(comp / "startup.json")["inputs"] if i["key"] == "DATABASE_TYPE")
+                self.assertEqual(storage["defaults"]["local"], selected)
+                self.assertEqual(storage["defaults"]["test"], "postgresql")
+                self.assertEqual(storage["defaults"]["production"], "postgresql")
+                self.assertIn(f"DATABASE_TYPE={selected}", (comp / ".env.example").read_text("utf-8"))
+                with patch("project_init.template_diff.doctor.inspect", return_value=Report()), \
+                        patch("project_init.template_diff.startup.local"):
+                    self.cli("template-finalize", *args, "--commit", target_sha)
+                manifest_after = read_json(target_root / MANIFEST)
+                self.assertEqual(manifest_after["components"]["agent"]["source_commit"], target_sha)
+                self.assertEqual(manifest_after["startup"]["storage"], {"agent": selected})
+                self.assertEqual((comp / ".env.local").read_text("utf-8"), f"DATABASE_TYPE={selected}\n")

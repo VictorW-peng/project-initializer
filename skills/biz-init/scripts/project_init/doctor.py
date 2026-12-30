@@ -287,6 +287,12 @@ def inspect_component(root, role, part, m, visible, report):
         inspect_browser(root, dst, m, errors)
 
     if role == "agent":
+        if m.get("startup", {}).get("schema_version") == 2:
+            for base in dict.fromkeys((root, dst)):
+                for entry in base.iterdir():
+                    name = entry.name.casefold()
+                    if name == "test-host" or name.startswith("dev."):
+                        errors.append(f"派生项目禁止交付模板根入口或测试宿主 {entry.relative_to(root).as_posix()}")
         if is_light(m):
             light.check_service(dst, errors, startup="startup" in m)
             if "startup" in m:

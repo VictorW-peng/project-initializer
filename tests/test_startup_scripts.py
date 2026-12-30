@@ -32,6 +32,8 @@ def declaration(template, inputs):
                                   timing="prepare", rollback="restore", dba="README.md"))
         data["actions"].append("prepare")
         data["inputs"] += json.loads((Path(__file__).resolve().parents[1] / "docs/startup/inputs.example.json").read_bytes())[:9]
+        if template == "agent":
+            next(i for i in data["inputs"] if i["key"] == "DATABASE_TYPE")["choices"] = ["postgresql", "sqlite"]
     elif template == "react-frontend":
         data["profile"] = "frontend"
         from project_init.startup_contract import DERIVE
@@ -246,9 +248,80 @@ class GeneratedScripts(ScriptFixture):
 
     def test_sqlite_is_local_only(self):
         self.generate("none", ["agent"], database="sqlite")
+        self.assertEqual(self.plan["startup"]["storage"], {"agent": "sqlite"})
         data = read_json(self.folders["agent"] / "startup.json")
         storage = next(i for i in data["inputs"] if i["key"] == "DATABASE_TYPE")
         self.assertEqual(storage["defaults"], {"local": "sqlite", "test": "postgresql", "production": "postgresql"})
+        # Explicit standalone SQLite Agent starts locally without prompting for PostgreSQL credentials.
+        running = set()
+
+        def fake_status(rec):
+            return dict(state="healthy" if rec.role in running else "stopped", source="managed")
+
+        def fake_invoke(rec, action, *args):
+            if action == "start":
+                running.add(rec.role)
+            return 0, ""
+
+        with patch.dict(self.app, {"status": fake_status, "invoke": fake_invoke,
+                                   "tools": lambda _: [], "install": lambda *_: "installed"}):
+            code, result = self.command("start")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["services"]["agent"]["state"], "healthy")
+        self.assertEqual(self.record("agent").values["DATABASE_TYPE"], "sqlite")
+        # Non-local test environment still requires PostgreSQL and rejects SQLite override.
+        test_code, test_result = self.command("check", env="test")
+        self.assertEqual(test_code, 1)
+        self.assertIn("DATABASE_PASSWORD", test_result["services"]["agent"]["missing"])
+        os.environ["DATABASE_TYPE"] = "sqlite"
+        conflict_code, conflict_result = self.command("check", env="test")
+        self.assertEqual(conflict_code, 1)
+        self.assertEqual(conflict_result["services"]["agent"]["state"], "conflict")
+        self.assertIn("DATABASE_TYPE", conflict_result["services"]["agent"]["keys"])
+        os.environ.pop("DATABASE_TYPE")
+        # Switching to PostgreSQL without credentials never falls back to SQLite.
+        os.environ["DATABASE_TYPE"] = "postgresql"
+        pg_code, pg_result = self.command("check")
+        self.assertEqual(pg_code, 1)
+        self.assertIn("DATABASE_PASSWORD", pg_result["services"]["agent"]["missing"])
+        os.environ.pop("DATABASE_TYPE")
+        # SSL verify-full does not block local SQLite, only PostgreSQL.
+        os.environ["DATABASE_SSL_MODE"] = "verify-full"
+        self.assertEqual(self.app["blockers"](self.record("agent")), [])
+        os.environ.pop("DATABASE_SSL_MODE")
+
+    def test_default_postgresql_and_combinations_never_auto_switch_to_sqlite(self):
+        for database in (None, "postgresql"):
+            with self.subTest(database=database):
+                self.generate("none", ["agent"], database=database)
+                self.assertEqual(self.plan["startup"]["storage"], {"agent": "postgresql"})
+                data = read_json(self.folders["agent"] / "startup.json")
+                storage = next(i for i in data["inputs"] if i["key"] == "DATABASE_TYPE")
+                self.assertEqual(storage["defaults"], {"local": "postgresql", "test": "postgresql", "production": "postgresql"})
+                with patch.dict(self.app, {"status": lambda r: dict(state="stopped", source="unknown"),
+                                           "invoke": lambda *_: self.fail("must not start without PG credentials")}):
+                    code, result = self.command("start")
+                self.assertEqual(code, 1)
+                self.assertIn("DATABASE_PASSWORD", result["services"]["agent"]["missing"])
+                self.assertEqual(self.record("agent").values["DATABASE_TYPE"], "postgresql")
+
+        for base, caps in (("react-frontend", ["agent"]), ("java-react", ["agent"]),
+                           ("python-react", ["agent"]), ("none", ["agent", "algorithm"]),
+                           ("python-service", ["agent"])):
+            with self.subTest(base=base, caps=caps):
+                plan = project_plan(self.root, "Demo", base, caps, project_id="demo")
+                self.assertEqual(startup_plan(plan)["storage"]["agent"], "postgresql")
+                with self.assertRaisesRegex(ValueError, "SQLite|数据库类型不支持"):
+                    startup_plan(plan, "sqlite")
+                self.generate(base, caps)
+                os.environ["DATABASE_TYPE"] = "sqlite"
+                try:
+                    code, result = self.command("check", "agent")
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["services"]["agent"]["state"], "conflict")
+                    self.assertIn("DATABASE_TYPE", result["services"]["agent"]["keys"])
+                finally:
+                    os.environ.pop("DATABASE_TYPE", None)
 
     def test_tls_and_environment_only_approval(self):
         self.generate("python-backend", inputs={"backend": [setting("DATABASE_SSL_ROOT_CERT", sensitive=False,

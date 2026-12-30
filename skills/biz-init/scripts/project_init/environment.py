@@ -447,6 +447,10 @@ def link(records, plan, *, prepare=False, generate=False):
         if identities[0] != identities[1]:
             conflict(bridge, "AGENT_ID")
     for rec in records.values():
+        if (rec.value("DATABASE_TYPE") == "sqlite"
+                and (set(plan["components"]) != {"agent"} or rec.env != "local")
+                and not any(e["key"] == "DATABASE_TYPE" and e["status"] == "conflict" for e in rec.events)):
+            rec.report("DATABASE_TYPE", "conflict", "仅独立本地 Agent 可使用 SQLite", block=True)
         for key, item in rec.items.items():
             if item.get("generate") and key in rec.state["generated"] and not rec.values.get(key):
                 rec.report(key, "lost", "已建立密钥缺失，请确认恢复或显式轮换", block=True)

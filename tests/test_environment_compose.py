@@ -1,11 +1,28 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from project_init.compose import compose, file_override
+from project_init.compose import compose, file_override, overrides
 from project_init.plan import project_plan, startup_plan
 
 
 class ComposeInputs(unittest.TestCase):
+    def test_standalone_agent_postgresql_default_vs_explicit_sqlite_compose(self):
+        for database, expected_dev, has_prepare in ((None, "postgresql", True), ("postgresql", "postgresql", True),
+                                                    ("sqlite", "sqlite", False)):
+            with self.subTest(database=database), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                plan = project_plan(root, "Solo", "none", ["agent"], project_id="solo")
+                plan["startup"] = startup_plan(plan, database)
+                dev = compose(plan, "local")
+                prod = compose(plan, "production")
+                self.assertIn(f'DATABASE_TYPE: "{expected_dev}"', dev)
+                self.assertEqual(".startup/targets/local.json" in dev, has_prepare)
+                self.assertIn('DATABASE_TYPE: "postgresql"', prod)
+                self.assertIn(".startup/targets/production.json", prod)
+                overrides(root / "deploy", plan)
+                self.assertEqual((root / "deploy/compose.prepare.yaml").exists(), has_prepare)
+
     def test_bridge_can_come_from_service_file(self):
         for base in ("java-react", "python-react"):
             plan = project_plan(Path("bridge"), "Bridge", base, ["agent"])

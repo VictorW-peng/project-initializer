@@ -116,6 +116,10 @@ def _first_start(components, manifest):
                      "验证证书时另配 DATABASE_SSL_ROOT_CERT。内网主机请填写实际地址。同库只填一次。"
                      "逐服务核对实测目标和 .startup/targets 下的批准文件，变更路由或恢复后重新批准。"
                      "本地默认 auto，测试和生产默认 validate，独立变更使用 db-migrate。")
+    if manifest["startup"]["storage"].get("agent") == "sqlite":
+        lines.append("当前显式选择本机 `local` 单进程 SQLite（数据位于 `.agent-workspace/.storage/agent.sqlite3`），"
+                     "无需预先准备 PostgreSQL。`test` 和 `production` 仍使用 PostgreSQL 专库，"
+                     "部署前须向 Infra 核实连接参数、目标批准与正式鉴权。")
     template = components.get("backend", {}).get("template")
     if template in ("java-backend", "python-backend"):
         lines.append("生产 AUTH_WEB_ORIGINS 必须提供实际 HTTPS 来源。")

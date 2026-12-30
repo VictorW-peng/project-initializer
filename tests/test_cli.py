@@ -513,8 +513,26 @@ class IntegrationTests(CommandCase):
                 self.assertTrue((self.root / ('.' if flat else 'services/' + (caps or ['backend'])[0]) / 'tests').is_dir())
                 if caps == ["agent"]:
                     service = self.root if flat else self.root / "services/agent"
+                    manifest = read_json(self.root / MANIFEST)
+                    self.assertEqual(manifest["startup"]["storage"], {"agent": "postgresql"})
+                    storage = next(i for i in read_json(service / "startup.json")["inputs"] if i["key"] == "DATABASE_TYPE")
+                    self.assertEqual(storage["defaults"], {"local": "postgresql", "test": "postgresql", "production": "postgresql"})
+                    for name in (".env.example", ".env.local", ".env.test", ".env.production"):
+                        self.assertIn("DATABASE_TYPE=postgresql", read_text(service / name).splitlines(), name)
+                    self.assertTrue((self.root / "deploy/compose.prepare.yaml").is_file())
+                    self.assertIn('DATABASE_TYPE: "postgresql"', read_text(self.root / "deploy/compose.dev.yaml"))
+                    self.assertIn('DATABASE_TYPE: "postgresql"', read_text(self.root / "deploy/compose.yaml"))
+                    for forbidden in ("dev.sh", "dev.ps1", "test-host"):
+                        self.assertFalse((self.root / forbidden).exists(), forbidden)
+                        self.assertFalse((service / forbidden).exists(), forbidden)
+                    for base_dir in dict.fromkeys((self.root, service)):
+                        leaked = base_dir / "dev.ps1"
+                        leaked.write_text("# leaked\n", encoding="utf-8")
+                        self.assertIn("禁止交付", self.cli("doctor", self.root, ok=False))
+                        leaked.unlink()
                     guide = read_text(service / "docs/business-agent.md")
                     self.assertIn("app/business/agent.py", guide)
+                    self.assertIn("PostgreSQL", guide)
                     self.assertNotIn("renderers/", guide)
                     app = read_json(service / "application.json")
                     self.assertNotIn("baseline", app)
@@ -531,6 +549,38 @@ class IntegrationTests(CommandCase):
                     git(self.root, "add", "-f", str(private))
                     self.cli("doctor", self.root, ok=False)
 
+    def test_standalone_agent_explicit_sqlite_and_root_exclusion(self):
+        repo = require_repo("agent")
+        source = self.work / "agent-with-root-dev"
+        snapshot(repo, "HEAD", source, ["backend"], agent=True)
+        write_text(source / "dev.ps1", "# template repo root only\n")
+        write_text(source / "dev.sh", "#!/usr/bin/env bash\n")
+        write_text(source / "test-host/index.html", "<html></html>\n")
+        cfg = self.work / "agent-root.json"
+        write_json(cfg, {"agent": {"local_path": "agent-with-root-dev"}, "app": {"local_path": "missing"}})
+        for flat in (False, True):
+            with self.subTest(flat=flat):
+                self.root = self.work / f"agent-sqlite-{flat}"
+                self.create("none", "agent", flat=flat,
+                            overrides=("--sources", cfg, "--database-type", "sqlite"))
+                service = self.root if flat else self.root / "services/agent"
+                manifest = read_json(self.root / MANIFEST)
+                self.assertEqual(manifest["startup"]["storage"], {"agent": "sqlite"})
+                storage = next(i for i in read_json(service / "startup.json")["inputs"] if i["key"] == "DATABASE_TYPE")
+                self.assertEqual(storage["defaults"], {"local": "sqlite", "test": "postgresql", "production": "postgresql"})
+                self.assertIn("DATABASE_TYPE=sqlite", read_text(service / ".env.example").splitlines())
+                self.assertIn("DATABASE_TYPE=sqlite", read_text(service / ".env.local").splitlines())
+                self.assertIn("DATABASE_TYPE=postgresql", read_text(service / ".env.test").splitlines())
+                self.assertIn("DATABASE_TYPE=postgresql", read_text(service / ".env.production").splitlines())
+                self.assertFalse((self.root / "deploy/compose.prepare.yaml").exists())
+                self.assertIn('DATABASE_TYPE: "sqlite"', read_text(self.root / "deploy/compose.dev.yaml"))
+                self.assertIn('DATABASE_TYPE: "postgresql"', read_text(self.root / "deploy/compose.yaml"))
+                self.assertIn("SQLite", read_text(service / "docs/business-agent.md"))
+                self.assertIn("SQLite", read_text(self.root / "docs/STATUS.md"))
+                for forbidden in ("dev.ps1", "dev.sh", "test-host"):
+                    self.assertFalse((self.root / forbidden).exists(), forbidden)
+                    self.assertFalse((service / forbidden).exists(), forbidden)
+
     def test_combined_services(self):
         self.create("python-service", "algorithm")
         (self.root / "services/backend/.env.local").unlink()
@@ -542,6 +592,14 @@ class IntegrationTests(CommandCase):
 
     def test_add_preserves_custom_indexes_and_refreshes_unedited_rules(self):
         require_repo("app")
+        # Explicit SQLite standalone Agent refuses adding a second service without leaving partial changes.
+        self.create("none", "agent", overrides=("--database-type", "sqlite"))
+        before = (self.root / MANIFEST).read_bytes()
+        self.assertIn("SQLite", self.cli("add", "algorithm", "--target", self.root, "--source-mode", "local", ok=False))
+        self.assertEqual((self.root / MANIFEST).read_bytes(), before)
+        self.assertFalse((self.root / "services/algorithm").exists())
+
+        self.root = self.work / "agent-pg-add"
         self.create("none", "agent")
         edited = ("README.md", "docs/README.md")
         for path in edited:
