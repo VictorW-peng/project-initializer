@@ -68,7 +68,7 @@ done
 
 ## 运行生成后的新项目
 
-新项目可以脱离 Skill 套件独立运行。在生成的业务项目根操作。
+新项目可以脱离 Skill 套件独立运行。以下命令均在生成的业务项目根目录执行。即使只生成 Agent，也使用 `scripts/dev.ps1` 或 `scripts/dev.sh`。Agent 模板仓根目录的联调脚本和 `test-host/` 仅用于模板开发，生成的项目不包含测试宿主。
 
 安装 Git、Python 3.13.x 和[组件工具链](docs/cli.md)。首次克隆和日常开发使用同一入口。先核对生成的 `docs/STATUS.md`，在当前终端按提示补齐外部信息。Windows 和 Linux 各自按锁安装依赖。
 

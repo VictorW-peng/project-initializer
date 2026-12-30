@@ -25,4 +25,4 @@
 
 ## 第六批验收补证
 
-五套芯境配置均完成提交版生成、体检和两套编排解析。轻量模板只读挂载网页配置，模拟签发后经 Nginx 到达实际应用，首管预关联与并发开通通过。真实芯境和 Oracle 按用户决定免测，见[平台组合记录](../../../docs/planning/application-foundation.md#第六批提交版联验)。
+五套芯境配置均完成提交版生成、体检和两套编排解析。轻量模板只读挂载网页配置，模拟签发后经 Nginx 到达实际应用，首管预关联与并发开通通过。真实芯境和 Oracle 按用户决定免测，见[平台组合记录](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。

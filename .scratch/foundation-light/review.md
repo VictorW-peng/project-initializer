@@ -26,4 +26,4 @@ I01 两种原样导入均通过。I02 逐个缺失三个必要文件时均能识
 
 ## 第六批验收补证
 
-轻量侧栏重新派生，按锁安装、双份接口同步检查、161 项 Vitest 及网页生产构建通过。同端口实际登录、提问、撤权及换人通过。纯对话、内嵌和仅 API 的镜像以受控响应验证权限入口、管理菜单、草稿保留和零聊天请求，见[平台组合记录](../../../docs/planning/application-foundation.md#第六批提交版联验)。
+轻量侧栏重新派生，按锁安装、双份接口同步检查、161 项 Vitest 及网页生产构建通过。同端口实际登录、提问、撤权及换人通过。纯对话、内嵌和仅 API 的镜像以受控响应验证权限入口、管理菜单、草稿保留和零聊天请求，见[平台组合记录](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。

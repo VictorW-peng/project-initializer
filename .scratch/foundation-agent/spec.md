@@ -1,6 +1,6 @@
 # 第二、三批 · 在派生项目中选装助手或切换业务后端
 
-2026-12-27。六批开发已授权。本仓按平台派发顺序先做 02，再做 01，分层验收进度见[验证记录](verification.md)。沿用本仓 [Markdown 工单](../foundation-local/issues/01-java-react-local.md)、[初始化器设计](../../docs/design.md)第 13 节和平台[分批交接](../../../docs/planning/application-foundation.md)、[身份](../../../docs/platform/contracts/application-identity.md)、[装配](../../../docs/platform/contracts/application-composition.md)约定。
+2026-12-27。六批开发已授权。本仓按平台派发顺序先做 02，再做 01，分层验收进度见[验证记录](verification.md)。沿用本仓 [Markdown 工单](../foundation-local/issues/01-java-react-local.md)、[初始化器设计](../../docs/design.md)第 13 节和平台[分批交接](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md)、[身份](../../../docs/platform/contracts/application-identity.md)、[装配](../../../docs/platform/contracts/application-composition.md)约定。
 
 ## 第二批 · 同一次登录打开台账助手
 

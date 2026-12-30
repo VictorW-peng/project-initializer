@@ -72,7 +72,7 @@ Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_envi
 
 ## 第三轮代码复审与平台补证
 
-2026-12-29，[Carbon 第三轮复审](review.md#评审摘要)对交付提交 `049c24d`（代码 `be0782c`）的结论为**代码评审通过，验收待完成**。R04 复验通过，未解决代码阻塞项为零。以下补录[平台三仓集成复验](../../../docs/workflows/project-environment.md#三仓集成复验)，按执行方式分别记录。
+2026-12-29，[Carbon 第三轮复审](review.md#评审摘要)对交付提交 `049c24d`（代码 `be0782c`）的结论为**代码评审通过，验收待完成**。R04 复验通过，未解决代码阻塞项为零。以下补录[平台三仓集成复验](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#三仓集成复验)，按执行方式分别记录。
 
 ### Windows 真实运行（平台 `ca1b245`）
 
@@ -90,3 +90,21 @@ Windows Python 3.13.9 离线及隔离用例通过。test_environment、test_envi
 ### 验收边界
 
 R07 的角色必需键校验与旧资产清理、R08 的分库追加选项仍是非阻塞建议。R08 的 `template-finalize` 本机冲突结构化输出已复验通过。R09、R10 仍待补证。上述 Windows 实测覆盖该版本的局部与整组启动，预置批准文件未验证真实内网终端核准、取消及路由切换。最终固定组合的回归、Linux 原生八命令、镜像分层与容器挂载启停、双克隆并跑、真实 IDE 共存及纯前端首次探针偶发失败等仍按平台清单核对。各阶段证据独立保留，不合算为最终验收通过。
+
+## 本机开发验收
+
+2026-12-30，用户确认本轮按业务开发可用范围结束。工单的勾选项记录有实测依据的结果，原始测试设计保留用于追溯。本次未覆盖的场景不作通过结论。
+
+初始化器 `374aa5e`、应用模板 `7ddcabd`、Agent `c4bcaef` 生成五种网页组合。在 Windows 上使用独立 PostgreSQL 17.12 专库，五组均通过首次启动、浏览器登录、重复启动复用进程和停服后重启。三组带 Agent 的工程验证了缺模型时禁止发送。
+
+WSL 使用同一初始化器和应用模板，Agent 换为只补文档的 `c14f0cf`。五组工程通过源码启动、HTTP 登录及重复启动。停服后根命令误报端口冲突的问题另在初始化器 `6075619` 修复，回归使用回环 HTTP 探针，未重跑五组全流程。
+
+`a04d2d5` 的五个 Skill 已在 Windows 安装并逐文件核对。使用默认 Git 来源（应用 `a40a8bc`、Agent `100439f`）生成独立 Agent 后，根命令启动到 healthy，健康端点和 `/api/app` 返回 HTTP 200，重入复用 PID，检查和停止正常，Git 工作区干净。同版 Python + React + Agent 仅复核生成结果和私有文件隔离。探针、目录来源补测与依赖断言修正见[模板适配记录](../template-env-sync/verification.md)。
+
+平台原始记录见[跨仓组合](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#三仓集成复验)、[WSL 源码运行](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#本机-linux-复验)和[模板入口](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md#独立模板更新与-agent-联调)。
+
+## 后续专项
+
+- [ ] R09　分版本的启动、追加、配置同步已验证。五个 Skill 的完整自然语言流程、双克隆并跑与跨版升级仍需专项验证。
+- [ ] R10　Linux 全部命令、IDE 实例共存、首次前端探针稳定性、真实内网核准和全组合镜像托管仍需专项验证。
+- [ ] R07、R08 的非阻塞建议保留原记录，涉及声明删键校验及分库追加参数。

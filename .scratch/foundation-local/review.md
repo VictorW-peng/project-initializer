@@ -42,7 +42,7 @@
 ### 03F2 补证据 · 本地派生
 
 - 同一份应用输入重新预览和生成两份项目。分别核对 542 份交付文件，对应前次的交付差异只有 Windows 检查脚本的一行。两版 PowerShell、两条路径共四次真实检查均通过。前后端在子路径项目经根脚本安装完成并复查。未启动服务或触碰数据库。
-- 子路径项目通过 Java verify、production 打包与产物名检查。用本次导出的 Springdoc 首次比对 React 快照，发现应用改名使标题和会话 Cookie 名改变。经前端原生 `api:sync` 更新后，JSON 与 Java 一致，两份生成类型与同步前相同。前端 verify 通过 52 个 Node 测试与 136 个 Vitest 测试，production 构建及预算通过，全程锁文件字节未变。派生后应在使用外部来源比对之前同步，见[平台预验](../../../docs/planning/application-foundation.md#首批工作树预验)。
+- 子路径项目通过 Java verify、production 打包与产物名检查。用本次导出的 Springdoc 首次比对 React 快照，发现应用改名使标题和会话 Cookie 名改变。经前端原生 `api:sync` 更新后，JSON 与 Java 一致，两份生成类型与同步前相同。前端 verify 通过 52 个 Node 测试与 136 个 Vitest 测试，production 构建及预算通过，全程锁文件字节未变。派生后应在使用外部来源比对之前同步，见[平台预验](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#首批工作树预验)。
 - 这里的应用内容为 J1 初版和 R1 非视觉部分。用户其后要求精简本地登录。实际网页、精简登录后的新版派生、已提交组合及正式联验仍待完成。
 
 ### 第 2 轮 · 03F 与 03F2 增量复审
@@ -62,4 +62,4 @@
 
 两个后端均使用 `deploy/development/container.sh`。复核发现入口复制行被注释或移入其他阶段仍能通过。修正阶段与目标路径检查后，正常组合 22 种、新建落位前和体检共 12 个反例通过。生产环境不启用开发入口。
 
-Windows 核验 Java 普通版根路径和 `/tools/` 端口 15210、15211 的预览、实际导出、清单与组件来源、体检、升级差异。两套前端各 270 个文件，后端各 304 个文件。前端无漏项，Java 按设计不带模板项目指南。两端均增加 application.json，核对命名、说明和部署输入，前端依赖图与锁内容一致。Docker 按锁安装、类型检查、网页生产构建和 Java 打包通过。生产 Nginx、开发后端及 PostgreSQL 登录、管理往返、权限不足和退出通过，替换业务首页后复验通过。见[平台组合记录](../../../docs/planning/application-foundation.md#第六批提交版联验)。
+Windows 核验 Java 普通版根路径和 `/tools/` 端口 15210、15211 的预览、实际导出、清单与组件来源、体检、升级差异。两套前端各 270 个文件，后端各 304 个文件。前端无漏项，Java 按设计不带模板项目指南。两端均增加 application.json，核对命名、说明和部署输入，前端依赖图与锁内容一致。Docker 按锁安装、类型检查、网页生产构建和 Java 打包通过。生产 Nginx、开发后端及 PostgreSQL 登录、管理往返、权限不足和退出通过，替换业务首页后复验通过。见[平台组合记录](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#第六批提交版联验)。

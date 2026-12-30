@@ -1,3 +1,5 @@
+Status: done
+
 # 初始化器适配、模板隔离与 WSL 端口探针收口
 
 面向 `project-initializer`（`feat/project-environment`，基线 `d73d303`）。确保新版模板独立本地配置同步及仓库根联调入口不与派生项目互相踩踏，补齐显式 SQLite 独立 Agent 边界与说明，并安全修复 WSL 停服后立即 `status`/`start` 偶报 `conflict` 的问题。
@@ -26,3 +28,7 @@
 
 - [01-initializer-sync](issues/01-initializer-sync.md)
 - [verification.md](verification.md)
+
+## 本机开发验收
+
+2026-12-30，`a04d2d5` 的[验证记录](verification.md)确认默认 PostgreSQL、派生工程隔离和 WSL 探针处理。安装后的生成和启停见[项目环境验收](../project-environment/verification.md#本机开发验收)。首次测试的目录来源跳过和宿主依赖断言分别补测，不合并计作同一版本的全量回归。

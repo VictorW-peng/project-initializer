@@ -2,7 +2,7 @@
 
 规格：[spec.md](spec.md) · 拆单：[tickets-draft.md](tickets-draft.md)
 
-依据为平台 2026-12-28 工作树中的[改造计划与评审](../../../docs/workflows/project-initialization.md)、[启动契约](../../../docs/platform/contracts/project-startup.md)、[迁移 ADR 0001](../../../docs/adr/0001-versioned-database-migrations.md)、[装配](../../../docs/platform/contracts/application-composition.md)、[身份](../../../docs/platform/contracts/application-identity.md)和[术语](../../../GLOSSARY.md)。九项决策及十一类验收已确认。平台已批准 C1–C3 和修订后的 C4。接口定义见[启动协议](../../docs/startup.md)。所有测试均为计划。
+依据为平台 2026-12-28 工作树中的[改造计划与评审](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-initialization.md)、[启动契约](../../../docs/platform/contracts/project-startup.md)、[迁移 ADR 0001](../../../docs/adr/0001-versioned-database-migrations.md)、[装配](../../../docs/platform/contracts/application-composition.md)、[身份](../../../docs/platform/contracts/application-identity.md)和[术语](../../../GLOSSARY.md)。九项决策及十一类验收已确认。平台已批准 C1–C3 和修订后的 C4。接口定义见[启动协议](../../docs/startup.md)。所有测试均为计划。
 
 ## 模块与接口
 

@@ -1,6 +1,8 @@
 # 新项目环境与开发入口
 
-Status: ready-for-agent
+Status: done
+
+**2026-12-30 · 本机开发验收结束。** 用户确认本次范围为新建、追加、私有配置同步、Git 保护及生成工程的本机启动。详见[验收依据与后续专项](verification.md#本机开发验收)及[评审补记](review.md#本机开发范围复核)。
 
 ## Problem Statement
 
@@ -46,4 +48,4 @@ Status: ready-for-agent
 
 ## Further Notes
 
-[平台计划](../../../docs/workflows/project-environment.md) 与 [目标契约](../../../docs/platform/contracts/project-startup.md) 已获实施授权。平台已核对分仓规格、工单和接口，独立评审另行安排。
+[平台计划](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/workflows/project-environment.md) 与 [目标契约](../../../docs/platform/contracts/project-startup.md) 已获实施授权。平台已核对分仓规格、工单和接口，独立评审见[评审记录](review.md)。

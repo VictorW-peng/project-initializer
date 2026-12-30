@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # 01 初始化器适配、模板根隔离与 WSL TIME_WAIT 探针修复
 
@@ -12,3 +12,5 @@ Status: ready-for-agent
 ## Comments
 
 - 2026-12-30：按用户最新裁决，保持独立新建 Agent 默认 PostgreSQL，仅保留显式 `--database-type sqlite` 独立 local 路径与全部隔离/探针修复及测试。
+
+- [x] 验证默认存储、派生边界、探针及宿主依赖回归，结果见[验证记录](../verification.md)。

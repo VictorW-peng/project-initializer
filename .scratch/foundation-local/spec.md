@@ -6,7 +6,7 @@
 
 开发者按默认选项创建普通应用，只部署 React 和 Java 即可完成本地登录、管理成员及角色、使用和替换示例业务。来源采用平台检出的应用模板。初始化器交付工程和静态检查结果，真正的安装、构建、运行由派生项目验收方执行。
 
-依据为平台 [P1 交接](../../../docs/planning/application-foundation.md)、[身份](../../../docs/platform/contracts/application-identity.md)、[装配](../../../docs/platform/contracts/application-composition.md)和[本地来源](../../../docs/workflows/contributing.md#本地模板来源)。按装配契约转述的 ADR 0030 取消独立 MCP 工程。本仓[设计](../../docs/design.md)第 13 节描述当前结构，旧验收记录不作为本次通过证据。
+依据为平台 [P1 交接](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md)、[身份](../../../docs/platform/contracts/application-identity.md)、[装配](../../../docs/platform/contracts/application-composition.md)和[本地来源](../../../docs/workflows/contributing.md#本地模板来源)。按装配契约转述的 ADR 0030 取消独立 MCP 工程。本仓[设计](../../docs/design.md)第 13 节描述当前结构，旧验收记录不作为本次通过证据。
 
 ## 验收条件
 

@@ -1,6 +1,6 @@
 # 第五批 · 按应用选用芯境
 
-开发者可从[五种标准组合](../../../docs/planning/application-foundation.md#六批实施安排)中选择接入芯境。员工从芯境打开新标签，核验后使用同一个应用和管理区。实施前对照[共同契约](../../../app-project-templates/.scratch/foundation-xinjing/design.md)和[本仓装配约定](design.md)。
+开发者可从[五种标准组合](https://github.com/VictorW-peng/ai-agent-platform/blob/7cc36614600cab2e11c3cccc2d7c35bcd0bd6cb1/docs/planning/application-foundation.md#六批实施安排)中选择接入芯境。员工从芯境打开新标签，核验后使用同一个应用和管理区。实施前对照[共同契约](../../../app-project-templates/.scratch/foundation-xinjing/design.md)和[本仓装配约定](design.md)。
 
 | 场景 | 验收条件 |
 | --- | --- |
