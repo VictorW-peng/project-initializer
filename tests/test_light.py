@@ -216,7 +216,10 @@ for (const base of ['/', '/tools/']) {
                 self.assertFalse((self.front / "src/modules/agent/AgentHome.tsx").exists())
                 if entry == "api":
                     self.assertFalse((self.front / "src/modules/agent").exists())
-                    self.assertNotIn("lucide-react", read_json(self.front / "package.json")["dependencies"])
+                    source = configuration(Path(self.cfg))["app"]["local_path"]
+                    original = read_json(source / "react-frontend-template/package.json")
+                    self.assertEqual(read_json(self.front / "package.json")["dependencies"],
+                                     original["dependencies"])
 
     def test_add_protects_customizations(self):
         self.new("--public-path", "/tools/")

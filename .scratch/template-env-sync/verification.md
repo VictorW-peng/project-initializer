@@ -42,3 +42,11 @@ python -B -m unittest discover -s tests -v
 
 - 未在真实 Linux / WSL2 主机上启动前端/后端/Agent 进程、复现真实内核 `TIME_WAIT` 停服后立即 `status`/`start`（本次通过构造 Linux `/proc/net/tcp{,6}` 文本、套接字绑定失败/成功与 `connect`/`getresponse` 超时模拟覆盖全部正反边界）。
 - 未验证应用 `main` `a40a8bc` 与 Agent `5c170e2` 的最新组合导出、未替换 `~/.agents/skills/` 5 个 Skill、未执行真实依赖安装、服务启停、数据库迁移或模型请求。
+
+## 4. 平台增量复验
+
+2026-12-30，在应用 `a40a8bc` 和 Agent `100439f` 已进入远端 `main` 后，使用本仓 `6075619` 的 Skills 公开目录按默认 Git 来源生成 Python + React + Agent。清单锁定上述两个提交，三组件各自只跟踪 `.env.example`，生成后工作区干净。
+
+应用宿主已自带 `lucide-react`。将 `test_drawer_and_api` 针对单个包的旧假设改为对照同一模板的全部运行依赖，验证纯 API 接入保留宿主依赖且没有挂载聊天模块。抽屉和 API 两种入口在该用例通过。另以应用同版 Git 归档补跑两个只接受目录来源的代理测试，均通过。
+
+WSL CentOS 10 使用本机 Python 3.13.18 容器，只读加载生成项目的启动脚本。在离线回环网络对临时 HTTP 服务连续进行两轮同端口启停，运行时匹配身份并识别健康，停止后真实内核记录为 `TIME_WAIT`，探针均返回 `stopped`，同端口可再启动。未模拟真实模型和生产部署。
