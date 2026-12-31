@@ -168,17 +168,23 @@ def declarations():
         raise ProtocolError("startup.json") from None
 
 
+def config_path(folder, value):
+    path = Path(value)
+    if path.is_absolute():
+        return checked(Path(path.anchor), path.relative_to(path.anchor))
+    return checked(folder, path)
+
+
 def resolve(role, data, args):
     setting = role.upper() + "_APP_ENV_FILE"
     external = os.environ.get(setting, os.environ.get("APP_ENV_FILE") if role in args.roles else None)
     if "APP_ENV_FILE" in os.environ and len(args.roles) > 1:
         raise ProtocolError("use per-service files")
     folder = checked(ROOT, PLAN["components"][role]["dir"])
-    path = folder / external if external is not None else None
     if external is not None and not external:
         raise ProtocolError("APP_ENV_FILE")
+    path = config_path(folder, external) if external is not None else None
     rec = Local(ROOT, PLAN, role, data, args.env, os.environ, external=path)
-    rec.external = path
     rec.missing()
     return rec
 
@@ -388,7 +394,7 @@ def dependencies_present(rec):
         modules = checked(folder, "node_modules")
         marker = ".windows-dependencies.json" if WINDOWS else ".linux-dependencies"
         return checked(modules, marker).is_file() and checked(modules, "vite/bin/vite.js").is_file()
-    if template == "java-backend":
+    if template.startswith("java-"):
         return checked(folder, ".runtime/windows/maven-inputs" if WINDOWS else ".runtime/maven-inputs").is_file()
     if template.startswith("python-") or template == "agent":
         name = ".venv-windows" if WINDOWS and template != "agent" else ".venv"
@@ -421,17 +427,22 @@ def tools(rec):
 
 
 def blockers(rec):
+    def has_file(key):
+        value = rec.value(key)
+        folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
+        try:
+            return value and config_path(folder, value).is_file()
+        except ValueError:
+            return False
+
     problems = [e["key"] for e in rec.events if e["status"] == "missing"]
     if rec.value("PROJECT_ID") != PLAN["project"]["id"]:
         problems.append("PROJECT_ID")
     if rec.value("DATABASE_TYPE") == "postgresql" and rec.value("DATABASE_SSL_MODE") in ("verify-ca", "verify-full"):
-        cert = rec.value("DATABASE_SSL_ROOT_CERT")
-        folder = checked(ROOT, PLAN["components"][rec.role]["dir"])
-        if not cert or not (folder / cert).is_file():
+        if not has_file("DATABASE_SSL_ROOT_CERT"):
             problems.append("DATABASE_SSL_ROOT_CERT")
     if rec.value("AUTH_LOGIN_MODE") == "xinjing":
-        path = rec.value("XJ_PUBLIC_KEY_FILE")
-        if not path or not (ROOT / PLAN["components"][rec.role]["dir"] / path).is_file():
+        if not has_file("XJ_PUBLIC_KEY_FILE"):
             problems.append("XJ_PUBLIC_KEY_FILE")
     if rec.value("DATABASE_TYPE") == "sqlite" and (set(PLAN["components"]) != {"agent"} or rec.env != "local"):
         problems.append("DATABASE_TYPE")
@@ -535,6 +546,7 @@ def logs(records):
     offsets = {}
     secrets = {r.value(k) for r in records.values() for k, item in r.items.items()
                if item["sensitive"] and r.value(k)}
+    secrets = sorted(secrets, key=len, reverse=True)
     while True:
         for role in records:
             folder = checked(ROOT, Path(PLAN["components"][role]["dir"]) / ".runtime")
@@ -546,15 +558,28 @@ def logs(records):
                 with path.open("rb") as stream:
                     size = path.stat().st_size
                     pos = offsets.get(path, max(0, size - 32768))
-                    stream.seek(pos if pos <= size else 0)
+                    if pos > size:
+                        pos = 0
+                    offsets[path] = pos
+                    if pos:
+                        stream.seek(pos - 1)
+                        if stream.read(1) != b"\n":
+                            if not stream.readline().endswith(b"\n"):
+                                continue
+                            offsets[path] = stream.tell()
                     for line in stream:
+                        if not line.endswith(b"\n"):
+                            break
+                        offsets[path] = stream.tell()
                         text = line.decode("utf8", "replace").rstrip()
-                        if re.search(r"password|bearer |token|secret|api[_-]?key|://[^ /]+@", text, re.I):
-                            text = "[redacted]"
                         for value in secrets:
                             text = text.replace(value, "[redacted]")
+                        text = re.sub(r"Bearer\s+\S+", "Bearer [redacted]", text, flags=re.I)
+                        text = re.sub(r"://[^/\s:@]+:[^/\s@]+@", "://[redacted]@", text)
+                        text = re.sub(r"(password|passwd|secret|api[_-]?key|access[_-]?token|"
+                                      r"refresh[_-]?token|bridge[_-]?token)(\s*[:=]\s*)\S+",
+                                      r"\1\2[redacted]", text, flags=re.I)
                         print(f"[{role}] {text}", flush=True)
-                    offsets[path] = stream.tell()
         if not offsets:
             return 1, dict(reason="尚无服务日志")
         time.sleep(0.5)
@@ -583,8 +608,11 @@ def run(args):
     if action in ("stop", "restart"):
         for role in reversed(args.roles):
             state = states[role]
-            if state["source"] == "managed" and state["state"] == "healthy":
-                state["state"] = "failed" if invoke(records[role], "stop")[0] else "stopped"
+            if state["source"] != "external" and state["state"] != "stopped":
+                if invoke(records[role], "stop")[0]:
+                    state["state"] = "failed"
+                else:
+                    states[role] = status(records[role])
     if action in ("status", "stop"):
         return int(any(s["state"] in ("failed", "conflict") for s in states.values())), {"services": states}
     if action == "logs":
@@ -609,12 +637,12 @@ def run(args):
             port_sources = {k: v for k, v in docs.items()
                             if k in writable or (k not in records and k in ("frontend", "backend", "agent"))}
             planned = sync(ROOT, PLAN, writable, apply=True, process=os.environ, selected=roles,
-                           port_sources=port_sources)
+                           port_sources=port_sources,
+                           external={k: r for k, r in records.items() if r.external is not None})
             changes.extend(e for r in planned.values() for e in r.events)
             for role, rec in planned.items():
                 if role not in roles:
                     # Keep the complete projection for comparison and fresh-clone initialization.
-                    rec.external = None
                     records[role] = rec
                 else:
                     records[role] = resolve(role, docs[role], args)

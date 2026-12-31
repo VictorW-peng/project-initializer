@@ -14,6 +14,16 @@ def fixture(name):
 
 
 class StartupV2(unittest.TestCase):
+    def test_checked_rejects_windows_anchors(self):
+        from pathlib import PureWindowsPath
+        from unittest.mock import patch
+        from project_init import environment
+
+        with patch.object(environment, "Path", PureWindowsPath):
+            for name in ("/Users", r"\Users", "C:Users", "C:/Users", "../Users"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "配置路径越界"):
+                    environment.checked(PureWindowsPath("C:/project"), name)
+
     def test_reject_unavailable_or_unsafe_declarations(self):
         for change in fixture('invalid.cases'):
             doc = fixture('startup.example')
@@ -100,7 +110,8 @@ class Generated(unittest.TestCase):
             "service.sh": "exit 0\n", "service.ps1": "exit 0\n",
             "tests/test_service.py": "", "README.md": "# Service", "AGENTS.md": "# Rules",
             "docs/README.md": "# Docs", "docs/development.md": "", "docs/operations.md": "",
-            "docs/feature-selection.md": "", "compose.yaml": "services: {}",
+            "docs/feature-selection.md": "",
+            "compose.yaml": 'services:\n  app:\n    ports:\n      - "127.0.0.1:15014:${SERVER_PORT:-15014}"\n',
         }
         for name, body in files.items():
             dest = self.tpl / name
@@ -129,6 +140,7 @@ class Generated(unittest.TestCase):
 
     def test_public_tree_and_git_guard(self):
         folder = self.new()
+        self.assertIn("127.0.0.1:15222:${SERVER_PORT:-15014}", (folder / "compose.yaml").read_text("utf8"))
         tree = git(self.root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
         self.assertEqual([p for p in tree if p.startswith(".env")], [".env.example"])
         text = (folder / ".env.example").read_text("utf8")

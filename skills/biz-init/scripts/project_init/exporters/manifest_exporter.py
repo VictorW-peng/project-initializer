@@ -248,7 +248,8 @@ def _export_java_service(root: Path, dest: Path, spec: dict, manifest: dict, rol
 
     port_map = {old_port: port} if port != old_port else {}
     if port_map:
-        for file in ("src/main/resources/application.yml", "Dockerfile", "compose.yaml",
+        _edit(dest / "compose.yaml", {f"127.0.0.1:{old_port}:": f"127.0.0.1:{port}:"})
+        for file in ("src/main/resources/application.yml",
                      "README.md", "docs/operations.md", "tests/runtime-contract.sh"):
             _ports(dest / file, port_map)
 
@@ -273,8 +274,8 @@ def _export_python_service(root: Path, dest: Path, spec: dict, manifest: dict, r
 
     port_map = {old_port: port} if port != old_port else {}
     if port_map:
-        for file in ("src/service_app/config.py", "Dockerfile", "compose.yaml",
-                     "README.md", "docs/operations.md"):
+        _edit(dest / "compose.yaml", {f"127.0.0.1:{old_port}:": f"127.0.0.1:{port}:"})
+        for file in ("src/service_app/config.py", "README.md", "docs/operations.md"):
             _ports(dest / file, port_map)
 
     service_docs(root, dest, spec, name)

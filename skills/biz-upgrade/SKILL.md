@@ -61,7 +61,7 @@ python -B "<skill_dir>/../biz-init/scripts/cli.py" template-diff|template-sync|t
      [--source-mode git|local] [--sources <path>] --adopt-template --dry-run
    ```
    核对 `planned` 与 `adopted_overrides` 无误后去掉 `--dry-run` 执行。脚本在写入前实时重算哈希，异常时完整回滚，**绝不触碰业务保护区、合并区、私有配置或 `project-manifest.json`**。
-   - 新版启动项目以可信的两版提交为准，仅同步明确受管且未修改的文件。项目自报的例外不能解锁业务区。定制冲突和已发布修订禁止强制覆盖，先核对启动声明并手动合并。
+   - 新版启动项目以可信的两版提交为准，默认仅同步明确受管且未修改的文件。使用 `--adopt-template` 可恢复仅在项目侧修改或删除的框架文件。项目自报的例外不能解锁业务区。存在冲突或涉及已发布修订时禁止强制覆盖，先核对启动声明并手动合并。
    - 如用户明确选择保守模式保留框架补丁，去掉 `--adopt-template`，再人工处理 `remaining.conflicts`。
 4. **合并区与业务区最小适配**：
    - 逐项合并 `remaining.merge_files`（依赖清单、`.env.example` 和声明、容器与宿主接线），严禁改动真实私有 `.env.local`；

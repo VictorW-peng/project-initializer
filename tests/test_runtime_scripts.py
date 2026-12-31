@@ -28,16 +28,42 @@ class RuntimeTests(ScriptFixture):
                 if state != "conflict":
                     self.assertEqual(result["source"], source)
 
-    def test_reverse_stop_skips_external_and_failed_identity(self):
+    def test_reverse_stop_skips_external_and_rechecks_conflicts(self):
         self.generate("python-react", ["agent", "algorithm"])
         calls = []
         def status(rec):
+            if (rec.role, "stop") in calls and rec.role != "algorithm":
+                return dict(state="stopped", source="unknown")
             return dict(state="conflict" if rec.role == "algorithm" else "healthy",
                         source="external" if rec.role == "agent" else "managed")
         with patch.dict(self.app, {"status": status, "invoke": lambda r, a: (calls.append((r.role, a)) or 0, "")}):
             code, _ = self.command("stop")
         self.assertEqual(code, 1)
-        self.assertEqual(calls, [("frontend", "stop"), ("backend", "stop")])
+        self.assertEqual(calls, [("frontend", "stop"), ("backend", "stop"), ("algorithm", "stop")])
+
+    def test_restart_recovers_unhealthy_and_stale_pid(self):
+        self.generate("python-service")
+        for initial in ((0, "Running (local), PID 321"), (1, "stale PID 321, local")):
+            actions = []
+            def invoke(rec, action):
+                if action == "status":
+                    if not actions:
+                        return initial
+                    return (3, "stopped") if actions[-1] == "stop" else (0, "Running (local), PID 123")
+                actions.append(action)
+                return 0, ""
+
+            def probe(*_):
+                if not actions:
+                    return "conflict" if initial[0] == 0 else "stopped"
+                return "stopped" if actions[-1] == "stop" else "healthy"
+
+            with self.subTest(initial=initial), patch.dict(self.app, {
+                    "invoke": invoke, "probe": probe, "check_or_install": lambda *_: dict(state="ok")}):
+                code, result = self.command("restart")
+                self.assertEqual(code, 0, result)
+                self.assertEqual(actions, ["stop", "start"])
+                self.assertEqual(result["services"]["backend"]["pid"], 123)
 
     def test_failed_backend_blocks_dependent_but_preserves_independent(self):
         self.generate("python-react", ["agent", "algorithm"])
@@ -67,14 +93,27 @@ class RuntimeTests(ScriptFixture):
         folder = self.folders["backend"] / ".runtime"
         if os.name == "nt":
             folder /= "windows"
-        write_text(folder / "service.log", "started\nBearer bad\nhidden\n")
+        log = folder / "service.log"
+        write_text(log, "x" * 32768 + "partial\nstarted\nBearer bad\nhidden\n"
+                   "prompt_tokens=10 token expired\npostgres://user:pass@host/db PASSWORD = bad api-key:bad\n"
+                   "access_token=bad refreshToken:bad AGENT_BRIDGE_TOKEN=bad\nsplit hid")
         os.environ["CUSTOM_SECRET"] = "hidden"
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), patch("time.sleep", side_effect=KeyboardInterrupt):
+        def append(_):
+            if sleep.call_count > 1:
+                raise KeyboardInterrupt
+            with log.open("ab") as stream:
+                stream.write(b"den\n")
+        with contextlib.redirect_stdout(output), patch("time.sleep", side_effect=append) as sleep:
             with self.assertRaises(KeyboardInterrupt):
                 self.command_for_logs()
-        self.assertIn("[backend] started", output.getvalue())
-        self.assertNotRegex(output.getvalue(), "hidden|bad")
+        self.assertEqual(output.getvalue().splitlines(), [
+            "[backend] started", "[backend] Bearer [redacted]", "[backend] [redacted]",
+            "[backend] prompt_tokens=10 token expired",
+            "[backend] postgres://[redacted]@host/db PASSWORD = [redacted] api-key:[redacted]",
+            "[backend] access_token=[redacted] refreshToken:[redacted] AGENT_BRIDGE_TOKEN=[redacted]",
+            "[backend] split [redacted]",
+        ])
 
     def command_for_logs(self):
         self.app["logs"]({"backend": self.record("backend")})

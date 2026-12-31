@@ -97,6 +97,23 @@ class BaseExportTests(unittest.TestCase):
             self.assertEqual(read_json(service / "application.json")["name"], name)
             self.assertTrue((service / "tests/test_packaging.py").is_file())
 
+    def test_service_ports_only_change_host_binding(self):
+        root = self.export("java-service", capabilities=["algorithm"], ports={"backend": 15213})
+        for role, template, host, internal in (
+            ("backend", "java-service-template", 15213, 15013),
+            ("algorithm", "python-service-template", 15015, 15014),
+        ):
+            with self.subTest(role=role):
+                src = self.source / template
+                dst = root / "services" / role
+                expected = read_text(src / "Dockerfile").replace(
+                    "target/java-service-template.jar", "target/demo-app-backend.jar")
+                self.assertEqual(read_text(dst / "Dockerfile"), expected)
+                compose = read_text(src / "compose.yaml").replace(
+                    f"127.0.0.1:{internal}:", f"127.0.0.1:{host}:")
+                self.assertIn(f"127.0.0.1:{host}:", compose)
+                self.assertEqual(read_text(dst / "compose.yaml"), compose)
+
     def test_python_web_container_and_lock(self):
         root = self.export("python-react", public_path="/tools/", ports={"frontend": 80, "backend": 15212})
         src = self.source / "python-backend-template"

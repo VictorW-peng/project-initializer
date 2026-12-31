@@ -355,7 +355,46 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertEqual(override_map["app/framework/obsolete.py"]["reason"], "deleted_in_project_only")
         self.assertEqual(override_map["app/framework/obsolete.py"]["adopt_action"], "add")
 
-    def test_sync_adopt_template_rejects_framework_overrides_and_protects_boundaries(self):
+    def test_sync_adopts_only_project_changes_and_rechecks_before_writing(self):
+        from project_init import template_diff
+
+        target, folder = self._make_project(layout="flat", base="none", modern=True)
+        name = "app/framework/same.py"
+        write_text(folder / name, "local\n")
+        args = ("template-sync", "agent", "--target", target, "--to", self.target_sha,
+                "--sources", self.sources_file, "--adopt-template")
+        preview = json.loads(self._cli(*args, "--dry-run"))
+        self.assertIn(name, preview["planned"]["replace"])
+        self.assertEqual(preview["adopted_overrides"], [name])
+        self.assertEqual(read_text(folder / name), "local\n")
+
+        prepare = template_diff._prepare
+        def drift(*args, **kwargs):
+            result = prepare(*args, **kwargs)
+            write_text(folder / name, "later edit\n")
+            return result
+
+        with patch.object(template_diff, "_prepare", drift):
+            self.assertIn("目标文件已变化", self._cli(*args, ok=False))
+        self.assertEqual(read_text(folder / name), "later edit\n")
+        applied = json.loads(self._cli(*args))
+        self.assertEqual(applied["adopted_overrides"], [name])
+        self.assertIn(name, applied["applied"]["replaced"])
+        self.assertEqual(read_text(folder / name), "same\n")
+
+    def test_adopt_does_not_restore_a_locally_changed_published_revision(self):
+        target, folder = self._make_project(layout="flat", base="none", modern=True)
+        revision = "app/framework/db/versions/0004_new_col.py"
+        plan = read_json(target / MANIFEST)
+        plan["components"]["agent"]["source_commit"] = self.target_sha
+        write_json(target / MANIFEST, plan)
+        write_text(folder / revision, "published\n")
+        for extra in ([], ["--dry-run"]):
+            self.assertIn("已发布修订", self._cli("template-sync", "agent", "--target", target,
+                          "--to", self.target_sha, "--sources", self.sources_file, "--adopt-template", *extra, ok=False))
+        self.assertEqual(read_text(folder / revision), "published\n")
+
+    def test_sync_adopt_template_rejects_conflicts_and_protects_boundaries(self):
         target, agent_dir = self._make_project(layout="monorepo", base="python-react", port=15099, modern=True)
         write_text(agent_dir / "app/framework/same.py", "local same\n")
         write_text(agent_dir / "app/framework/conflict.py", "local conflict\n")
@@ -482,17 +521,19 @@ class TemplateDiffTests(unittest.TestCase):
 
         sources = self.work / "flat-sources.json"
         write_json(sources, {"source_mode": "local", "agent": {"url": "https://example.invalid/agent.git", "ref": "main", "local_path": str(repo)}})
-        applied = json.loads(self._cli(
-            "template-sync", "agent", "--target", target, "--to", new_sha,
-            "--sources", sources, "--adopt-template", "--dry-run",
+        report = json.loads(self._cli(
+            "template-diff", "agent", "--target", target, "--ref", new_sha, "--sources", sources,
         ))
+        for extra in ([], ["--dry-run"]):
+            self.assertIn("启动基线", self._cli("template-sync", "agent", "--target", target, "--to", new_sha,
+                          "--sources", sources, "--adopt-template", *extra, ok=False))
         self.assertEqual(read_text(target / "app/framework/core.py"), "v1\n")
         self.assertEqual(read_text(target / ".gitignore"), "# Merged project root gitignore\n.venv/\n")
         self.assertEqual(read_text(target / ".gitattributes"), "# Merged gitattributes\n")
         self.assertEqual(read_text(target / "README.md"), "# Merged Project README\n")
         self.assertEqual(read_text(target / "docs/README.md"), "# Merged Docs Index\n")
         self.assertEqual(read_text(target / "docs/STATUS.md"), "# Merged Status\n")
-        merge_paths = {item["path"] for item in applied["remaining"]["merge_files"]}
+        merge_paths = {item["path"] for item in report["merge_files"]}
         self.assertIn(".gitignore", merge_paths)
         self.assertIn("README.md", merge_paths)
 
@@ -514,6 +555,7 @@ class TemplateDiffTests(unittest.TestCase):
         v1_sha = _commit(app_repo, "v1")
         _write_files(app_repo, {
             "react-frontend-template/src/base/auth/auth-api.ts": "export const v = 2;\n",
+            "react-frontend-template/docs/standards/frontend/new-decision.md": "new standard\n",
             "react-frontend-template/src/modules/home/HomePage.tsx": "export const home = 2;\n",
             "react-frontend-template/template.json": '{"repository":"app-project-templates","directory":"react-frontend-template","version":"0.2.0"}\n',
             "java-backend-template/scripts/linux/toolchain.sh": "new jar\n",
@@ -537,7 +579,7 @@ class TemplateDiffTests(unittest.TestCase):
                         "--sources", sources, ok=False)
         self.assertIn("暂不支持", out)
 
-        # Modern react-frontend + java-backend can diff, sync, and independently finalize frontend.
+        # Independent templates without v2 startup declarations support read-only comparison.
         target = self.work / "proj-modern-app"
         plan = project_plan(
             target, "Orders", frontend="react-frontend", backend="java-backend",
@@ -565,18 +607,14 @@ class TemplateDiffTests(unittest.TestCase):
         self.assertIn("services/frontend/src/base/auth/auth-api.ts", fe_diff["safe_sync"]["replace"])
         self.assertIn("services/frontend/src/modules/home/HomePage.tsx", [p["path"] for p in fe_diff["protected_business"]])
         self.assertEqual(fe_diff["framework_overrides"], [])
-        fe_sync = json.loads(self._cli(
-            "template-sync", "frontend", "--target", target, "--to", v2_sha,
-            "--sources", sources, "--adopt-template", "--dry-run",
-        ))
-        self.assertIn("services/frontend/src/base/auth/auth-api.ts", fe_sync["planned"]["replace"])
+        self.assertIn("services/frontend/docs/standards/frontend/new-decision.md",
+                      [item["path"] for item in fe_diff["merge_files"]])
         self.assertEqual(read_text(fe_dir / "src/modules/home/HomePage.tsx"), "export const home = 'custom';\n")
 
-        be_sync = json.loads(self._cli(
-            "template-sync", "backend", "--target", target, "--to", v2_sha,
-            "--sources", sources, "--adopt-template", "--dry-run",
+        be_diff = json.loads(self._cli(
+            "template-diff", "backend", "--target", target, "--ref", v2_sha, "--sources", sources,
         ))
-        self.assertIn("services/backend/app-core/Core.java", be_sync["planned"]["replace"])
+        self.assertIn("services/backend/app-core/Core.java", be_diff["safe_sync"]["replace"])
         self.assertEqual(read_text(be_dir / "scripts/linux/toolchain.sh"), "orders-backend.jar\n")
         self.assertEqual(read_text(be_dir / "app-business/Biz.java"), "class Biz { int v = 999; }\n")
 

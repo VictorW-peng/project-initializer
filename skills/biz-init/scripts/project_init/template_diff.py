@@ -366,6 +366,8 @@ def _prepare(target: Path, role: str, target_ref: str | None, configs: dict, mod
             if ours_hash == base_hash:
                 unchanged += 1
             else:
+                # Adoption must recheck the project version seen during this scan.
+                expected_files[rel] = ours_hash
                 framework_overrides.append({
                     "path": rel,
                     "reason": "deleted_in_project_only" if ours_hash is None else "modified_in_project_only",
@@ -575,10 +577,11 @@ def sync_component(target: Path, role: str, to_commit: str, configs: dict, mode:
         result, resolved_target, part, target_map, expected_files = _prepare(
             target, role, to_commit, configs, mode, Path(folder), from_commit=from_commit,
         )
-        if result["startup"]["write_blocked"] and not dry_run:
+        if result["startup"]["write_blocked"]:
             raise ValueError("启动基线或历史修订冲突，先核对 template-diff 并独立评估接管")
-        if result["startup"]["supported"] and adopt_template and (result["framework_overrides"] or result["conflicts"]):
-            raise ValueError("新版启动项目保留定制文件，不能强制覆盖。请先核对 template-diff")
+        if adopt_template and (result["conflicts"] or any(
+                _published(target_map[item["path"]][1]) for item in result["framework_overrides"])):
+            raise ValueError("存在升级冲突或已发布修订，不能强制覆盖。请先核对 template-diff")
         safe_sync = result["safe_sync"]
         effective_sync = {
             "add": list(safe_sync["add"]),

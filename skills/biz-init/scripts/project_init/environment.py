@@ -16,9 +16,10 @@ else:
 
 def checked(root, relative):
     path = root
-    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+    rel = Path(relative)
+    if rel.is_absolute() or rel.anchor or ".." in rel.parts:
         raise ValueError("配置路径越界")
-    for segment in Path(relative).parts:
+    for segment in rel.parts:
         path /= segment
         if path.is_symlink() or path.is_junction():
             raise ValueError("禁止链接 " + str(relative))
@@ -179,6 +180,7 @@ class Local:
     """One component, one environment. Raw values stay here, never in a change report."""
     def __init__(self, root, plan, role, data, env, process, external=None):
         self.role, self.env, self.data, self.plan = role, env, data, plan
+        self.external = external
         folder = Path(plan["components"][role]["dir"])
         self.path = external if external is not None else checked(root, folder / (".env." + env))
         self.original = read(self.path)
@@ -199,7 +201,7 @@ class Local:
         self.to_generate = set()
         self.state = {"derived": {}, "generated": [], "pending": []}
         self.state_path = checked(root, folder / ".startup" / f"sync-{env}.json")
-        self.state_original = read(self.state_path)
+        self.state_original = read(self.state_path) if external is None else None
         self.previous = json.loads(self.state_original, object_pairs_hook=unique) if self.state_original else {}
         self.state["generated"] = self.previous.get("generated", []).copy()
 
@@ -267,7 +269,7 @@ class Local:
                         "process" if key in self.process else "file")
 
 
-def plan_local(root, plan, declarations, env="local", process=None, *, apply=False, port_sources=None):
+def plan_local(root, plan, declarations, env="local", process=None, *, apply=False, port_sources=None, external=None):
     guard(root, plan)
     records = {role: Local(root, plan, role, data, env, process or {})
                for role, data in declarations.items()}
@@ -279,9 +281,13 @@ def plan_local(root, plan, declarations, env="local", process=None, *, apply=Fal
         if stored and stored != rec.previous.get("derived", {}).get("SERVER_PORT") and valid_value(
                 rec.items["SERVER_PORT"], stored):
             ports[role] = stored
+    for role, rec in (external or {}).items():
+        stored = rec.values.get("SERVER_PORT")
+        if stored and valid_value(rec.items["SERVER_PORT"], stored):
+            ports[role] = stored
     for rec in records.values():
         rec.compare(ports)
-    link(records, plan, prepare=env == "local", generate=apply)
+    link({**records, **(external or {})}, plan, prepare=env == "local", generate=apply)
     for rec in records.values():
         rec.missing()
     return records
@@ -354,6 +360,9 @@ def locked(root):
 def commit(root, plan, records):
     if any(r.blocked for r in records):
         return
+    records = [r for r in records if r.external is None]
+    if not records:
+        return
     guard(root, plan)
     with locked(root):
         _write_changes(root, plan, records)
@@ -391,8 +400,9 @@ def _write_changes(root, plan, records):
         journal.unlink()
 
 
-def sync(root, plan, declarations, apply=False, process=None, *, selected=None, port_sources=None):
-    records = plan_local(root, plan, declarations, process=process, apply=apply, port_sources=port_sources)
+def sync(root, plan, declarations, apply=False, process=None, *, selected=None, port_sources=None, external=None):
+    records = plan_local(root, plan, declarations, process=process, apply=apply,
+                         port_sources=port_sources, external=external)
     if apply:
         selected = set(records) if selected is None else set(selected)
         pending = [rec for role, rec in records.items() if role in selected]
@@ -427,7 +437,7 @@ def link(records, plan, *, prepare=False, generate=False):
             value = next(iter(persisted))
             if value and all(valid_value(r.items[key], value) for r in group):
                 for rec in group:
-                    if key not in rec.values or key in rec.edits:
+                    if rec.external is None and (key not in rec.values or key in rec.edits):
                         rec.put(key, value, "shared", "peer")
                         rec.state["derived"].pop(key, None)
         # An explicit blank is not a missing field which terminal input can fill.
@@ -460,12 +470,15 @@ def link(records, plan, *, prepare=False, generate=False):
         return
     common = None
     for rec in records.values():
+        if rec.external is not None:
+            continue
         for key, item in rec.items.items():
             rule = item.get("generate")
             if not rule:
                 continue
             if key not in rec.values and key not in rec.process and not rec.blocked:
-                if rule == "bridge" and any(key in r.values and not r.values[key] for r in bridge):
+                if rule == "bridge" and any(r.external is not None or
+                                            (key in r.values and not r.values[key]) for r in bridge):
                     continue
                 if not generate:
                     rec.to_generate.add(key)

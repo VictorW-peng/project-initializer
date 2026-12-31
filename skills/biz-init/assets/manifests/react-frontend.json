@@ -49,7 +49,7 @@
       "AGENTS.md",
       "README.md",
       "docs/guide.md",
-      "docs/standards/frontend/enterprise-frontend-stack-decisions.md"
+      "docs/standards/**"
     ],
     "entry_globs": [
       "service.sh",

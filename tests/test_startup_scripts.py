@@ -153,6 +153,41 @@ class GeneratedScripts(ScriptFixture):
             "backend": [setting("AUTH_WEB_ORIGINS", sensitive=False, kind="string", derive="web_origins")],
             "agent": [setting("AGENT_BRIDGE_BASE_URL", sensitive=False, kind="url", derive="bridge_base_url")]})
 
+    def test_external_backend_supplies_shared_inputs_without_writes(self):
+        bridge = setting("AGENT_BRIDGE_TOKEN", generate="bridge")
+        self.generate("python-react", ["agent"], {
+            "backend": [bridge],
+            "agent": [bridge, setting("AGENT_BRIDGE_BASE_URL", sensitive=False, kind="url",
+                                      derive="bridge_base_url")]})
+        backend = self.folders["backend"]
+        external = backend / "config/backend.env"
+        write_text(external, "SERVER_PORT=16700\nAGENT_BRIDGE_TOKEN=existing-token\n"
+                   "DATABASE_HOST=infra\nDATABASE_PASSWORD=fixture-pass\n")
+        write_text(backend / ".env.local", "SERVER_PORT=16000\n")
+        before = external.read_bytes()
+        os.environ["BACKEND_APP_ENV_FILE"] = "config/backend.env"
+        with patch.dict(self.app, {"check_or_install": lambda *_: dict(state="ok")}):
+            for roles in (("agent",), ("backend", "agent")):
+                code, result = self.command("update", *roles)
+                self.assertEqual(code, 0, result)
+                self.assertNotRegex(str(result), "existing-token|fixture-pass")
+                peer = self.record("agent")
+                self.assertEqual(peer.value("AGENT_BRIDGE_TOKEN"), "existing-token")
+                self.assertEqual(peer.value("DATABASE_HOST"), "infra")
+                self.assertEqual(peer.value("DATABASE_PASSWORD"), "fixture-pass")
+                self.assertEqual(peer.value("AGENT_BRIDGE_BASE_URL"), "http://127.0.0.1:16700")
+            write_text(external, "AGENT_BRIDGE_TOKEN=different\n")
+            self.assertEqual(self.command("update", "agent")[0], 1)
+            self.assertEqual(peer.path.read_bytes(), peer.original)
+            write_text(external, before.decode())
+        rec = self.record("backend")
+        rec.put("SERVER_PORT", "16799", "test")
+        self.app["commit"](self.root, self.plan, [rec])
+        self.assertEqual(external.read_bytes(), before)
+        self.assertEqual((backend / ".env.local").read_text(), "SERVER_PORT=16000\n")
+        self.assertFalse((backend / ".startup/sync-local.json").exists())
+        self.assertFalse((backend / ".env.test").exists())
+
     def test_scoped_updates_preserve_peer_ports(self):
         self.shared_fixture()
         checks = []
@@ -245,6 +280,38 @@ class GeneratedScripts(ScriptFixture):
             self.assertEqual(self.app["install"](rec, True), "installed")
             marker.unlink()
             self.assertEqual(self.app["install"](rec, True), "install_required")
+
+    def test_java_service_requires_maven_inputs(self):
+        self.generate("java-service")
+        rec = self.record("backend")
+        self.assertFalse(self.app["dependencies_present"](rec))
+        folder = self.folders["backend"] / ".runtime"
+        if os.name == "nt":
+            folder /= "windows"
+        write_text(folder / "maven-inputs", "fixture")
+        self.assertTrue(self.app["dependencies_present"](rec))
+
+    def test_config_files_reject_linked_paths(self):
+        self.generate("python-react", login_mode="xinjing", inputs={"backend": [
+            setting("AUTH_LOGIN_MODE", sensitive=False, kind="string", derive="login_mode"),
+            setting("XJ_ENTRY_ENABLED", sensitive=False, kind="boolean"),
+            setting("XJ_PUBLIC_KEY_FILE", sensitive=False, kind="file", required="optional"),
+            setting("DATABASE_SSL_ROOT_CERT", sensitive=False, kind="file", required="optional")]})
+        folder = self.folders["backend"]
+        file = folder / "config/test"
+        write_text(file, "PROJECT_ID=demo\n")
+        os.environ.update(DATABASE_SSL_MODE="verify-full", XJ_PUBLIC_KEY_FILE="config/test",
+                          DATABASE_SSL_ROOT_CERT="config/test")
+        keys = {"XJ_PUBLIC_KEY_FILE", "DATABASE_SSL_ROOT_CERT"}
+        rec = self.record("backend")
+        self.assertTrue(keys.isdisjoint(self.app["blockers"](rec)))
+        for check, linked in (("is_junction", file.parent), ("is_symlink", file)):
+            with self.subTest(check=check), patch.object(Path, check, lambda path: path == linked):
+                self.assertTrue(keys.issubset(self.app["blockers"](rec)))
+                for path in ("config/test", str(file)):
+                    os.environ["APP_ENV_FILE"] = path
+                    with self.assertRaises(ValueError):
+                        self.record("backend")
 
     def test_sqlite_is_local_only(self):
         self.generate("none", ["agent"], database="sqlite")
